@@ -6,12 +6,17 @@ export default class extends BaseSchema {
   async up() {
     this.schema.createTable(this.tableName, (table) => {
       table.increments('id').notNullable()
-      table.string('full_name').nullable()
+      table.string('first_name').notNullable()
+      table.string('last_name').notNullable()
       table.string('email', 254).notNullable().unique()
       table.string('password').notNullable()
-
-      table.timestamp('created_at').notNullable()
-      table.timestamp('updated_at').nullable()
+      table.string('nickname').notNullable().unique()
+      table.string('avatar').nullable()
+      // 0 = offline, 1 = online, 2 = do not disturb.
+      table.smallint('status').notNullable().defaultTo(0).checkBetween([0, 2])
+      table.boolean('notifications_direct_only').notNullable().defaultTo(false)
+      table.timestamp('created_at', { useTz: true }).notNullable().defaultTo(this.now())
+      table.timestamp('updated_at', { useTz: true }).nullable()
     })
   }
 
