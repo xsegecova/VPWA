@@ -1,5 +1,6 @@
 import { computed, ref, type ComputedRef, type Ref } from 'vue'
-import { createInvite, joinChannel, getCurNickname, type Channel } from './tempBackend'
+import {  getCurNickname, type Channel } from './tempBackend'
+import { joinChannel } from '@/services/channels'
 
 type Command = {
   name: string
@@ -21,35 +22,31 @@ type ChannelActions = {
   activeChannelName: Ref<string | null>
   activeChannel: ComputedRef<Channel | null>
   commandError: Ref<string>
-  commandMessage: Ref<string>
-  commandMessageType: Ref<'success' | 'error'>
   text: Ref<string>
-  refreshChannels: () => void
+  refreshChannels: () => Promise<boolean>
   loadMessages: () => void
   requireOnlineUser: (message: string) => string | null
   setCurrentMessage: (text: string) => void
-  cancelActiveChannel: () => boolean
+  cancelActiveChannel: () => Promise<boolean>
   saveMessage: (channel: string, text: string) => unknown
   kickUserFromChannel: (user: string, channel: string) => unknown
-  leaveChannel: (channel: string) => unknown
+  leaveChannel: (channel: string) => Promise<void>
   showChannelInfo: Ref<boolean>
+  inviteUser: (nickname: string) => Promise<void>
 }
 
 export function useTerminal(channel: ChannelActions) {
   const text = channel.text
   const commandError = channel.commandError
-  const commandMessage = channel.commandMessage
-  const commandMessageType = channel.commandMessageType
   const commandIndex = ref(0)
   const filteredCommands = computed(() => {
     if (!text.value.startsWith('/')) return []
     return commands.filter((command) => command.name.startsWith(text.value))
   })
 
-  function sendMessage() {
+  async function sendMessage() {
     const messageText = text.value.trim()
     commandError.value = ''
-    commandMessage.value = ''
     const parts = messageText.split(/\s+/)
     const commandName = parts[0]
     const nickname = getCurNickname()
@@ -65,13 +62,11 @@ export function useTerminal(channel: ChannelActions) {
         commandError.value = 'Only the channel owner can delete the channel'
         return
       }
-      if (channel.cancelActiveChannel()) {
+      if (await channel.cancelActiveChannel()) {
         text.value = ''
         channel.setCurrentMessage('')
-        commandMessageType.value = 'success'
-        commandMessage.value = `Deleted "${activeChannel.name}"`
       } else {
-        commandError.value = 'Could not delete the channel'
+        commandError.value ||= 'Could not delete the channel'
       }
       return
     }
@@ -86,15 +81,12 @@ export function useTerminal(channel: ChannelActions) {
       const onlineNickname = channel.requireOnlineUser('You must be online to send invitations')
       if (!onlineNickname) return
       try {
-        createInvite(receiver, channelName)
+        await channel.inviteUser(receiver)
         text.value = ''
         channel.setCurrentMessage('')
-        commandMessageType.value = 'success'
-        commandMessage.value = `Invitation sent to "${receiver}"`
       } catch (error) {
         console.error('Could not invite user', error)
-        commandMessageType.value = 'error'
-        commandMessage.value = error instanceof Error ? error.message : 'Could not send invitation'
+        commandError.value = error instanceof Error ? error.message : 'Could not send invitation'
       }
       return
     }
@@ -111,12 +103,9 @@ export function useTerminal(channel: ChannelActions) {
         channel.refreshChannels()
         text.value = ''
         channel.setCurrentMessage('')
-        commandMessageType.value = 'success'
-        commandMessage.value = `Removed "${user}" from the channel`
       } catch (error) {
         console.error('Could not kick user', error)
-        commandMessageType.value = 'error'
-        commandMessage.value = error instanceof Error ? error.message : 'Could not remove user'
+        commandError.value = error instanceof Error ? error.message : 'Could not remove user'
       }
       return
     }
@@ -128,17 +117,12 @@ export function useTerminal(channel: ChannelActions) {
         return
       }
       try {
-        channel.leaveChannel(channelName)
-        channel.refreshChannels()
-        channel.activeChannelName.value = null
+        await channel.leaveChannel(channelName)
         text.value = ''
         channel.setCurrentMessage('')
-        commandMessageType.value = 'success'
-        commandMessage.value = `Left "${channelName}"`
       } catch (error) {
         console.error('Could not leave channel', error)
-        commandMessageType.value = 'error'
-        commandMessage.value = error instanceof Error ? error.message : 'Could not leave channel'
+        commandError.value = error instanceof Error ? error.message : 'Could not leave channel'
       }
       return
     }
@@ -153,28 +137,29 @@ export function useTerminal(channel: ChannelActions) {
       const onlineNickname = channel.requireOnlineUser('You must be online to join a channel')
       if (!onlineNickname) return
       try {
-        const joinedChannel = joinChannel(channelName, visibility === 'private')
-        channel.refreshChannels()
+        const joinedChannel = await joinChannel(channelName, visibility === 'private')
+
+        await channel.refreshChannels()
         channel.activeChannelName.value = joinedChannel.name
         text.value = ''
         channel.setCurrentMessage('')
-        commandMessageType.value = 'success'
-        commandMessage.value = `Joined "${joinedChannel.name}"`
       } catch (error) {
         console.error('Could not join channel', error)
-        commandMessageType.value = 'error'
-        commandMessage.value = error instanceof Error ? error.message : 'Could not join channel'
+        commandError.value = error instanceof Error ? error.message : 'Could not join channel'
       }
       return
     }
 
     if (commandName === '/cancel') {
-      const cancelled = channel.cancelActiveChannel()
+      const activeChannel = channel.activeChannel.value
+      if (!activeChannel) {
+        commandError.value = 'Open a channel before using /cancel'
+        return
+      }
+      const cancelled = await channel.cancelActiveChannel()
       if (cancelled) {
         text.value = ''
         channel.setCurrentMessage('')
-        commandMessageType.value = 'success'
-        commandMessage.value = 'Message cancelled'
       }
       return
     }
@@ -184,8 +169,6 @@ export function useTerminal(channel: ChannelActions) {
         channel.showChannelInfo.value = true
         text.value = ''
         channel.setCurrentMessage('')
-        commandMessageType.value = 'success'
-        commandMessage.value = 'Displayed channel information'
       }
       return
     }
@@ -202,16 +185,13 @@ export function useTerminal(channel: ChannelActions) {
       channel.setCurrentMessage('')
     } catch (error) {
       console.error('Could not send message', error)
-      commandMessageType.value = 'error'
-      commandMessage.value = error instanceof Error ? error.message : 'Could not send message'
+      commandError.value = error instanceof Error ? error.message : 'Could not send message'
     }
   }
 
   return {
     text,
     commandError,
-    commandMessage,
-    commandMessageType,
     commandIndex,
     filteredCommands,
     sendMessage,

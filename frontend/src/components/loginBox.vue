@@ -77,10 +77,14 @@
         :rules="[(val) => (val && val === password) || 'Passwords do not match']"
       />
       <q-card-actions vertical>
-        <span class="text-main">{{ error }}</span>
+        <span v-if="error" role="alert" class="text-negative">{{ error }}</span>
         <div>
-          <q-btn flat class="text-muted q-mt-md" type="reset" @click="error = ''">Back</q-btn>
-          <q-btn flat class="text-main q-mt-md float-right" type="submit">Submit</q-btn>
+          <q-btn flat class="text-muted q-mt-md" type="reset" :disable="loading" @click="error = ''"
+            >Back</q-btn
+          >
+          <q-btn flat class="text-main q-mt-md float-right" type="submit" :loading="loading"
+            >Submit</q-btn
+          >
         </div>
       </q-card-actions>
     </q-form>
@@ -97,7 +101,7 @@
 <script setup lang="ts">
 import { ref, computed } from 'vue'
 import { useRouter } from 'vue-router'
-import { checkUser, createUser } from '../composables/tempBackend'
+import { login, register } from '@/services/auth'
 
 // database entries
 const name = ref('')
@@ -109,6 +113,7 @@ const password2 = ref('')
 
 // components
 const error = ref('')
+const loading = ref(false)
 const state = ref('start')
 const router = useRouter()
 const title = computed(() => {
@@ -117,44 +122,32 @@ const title = computed(() => {
   return 'Register'
 })
 
-// register or login  - needs to be reworked in 2. version
-function submit() {
-  if (state.value === 'register') {
-    const result = createUser({
-      nickname: nickname.value.trim(),
-      name: name.value.trim(),
-      surname: surname.value.trim(),
-      email: email.value.trim().toLowerCase(),
-      password: password.value,
-    })
+async function submit() {
+  if (loading.value || state.value === 'start') return
+  error.value = ''
+  loading.value = true
 
-    if (result === 1) {
-      error.value = 'This email is already taken'
-      console.log('This email is already taken')
-      return
-    }
-
-    if (result === 2) {
-      error.value = 'This nickname is already taken'
-      console.log('This nickname is already taken')
-      return
-    }
-
-    console.log('Registration successful')
-    reset()
-    state.value = 'login'
-  } else if (state.value === 'login') {
-    const user = checkUser(email.value.trim().toLowerCase(), password.value)
-
-    if (user) {
-      // Remember which user is logged in for this tab
-      sessionStorage.setItem('serpent-current-user', user.nickname)
-      console.log('Login successful')
-      router.push('/dashboard')
+  try {
+    if (state.value === 'register') {
+      await register({
+        firstName: name.value.trim(),
+        lastName: surname.value.trim(),
+        nickname: nickname.value.trim(),
+        email: email.value.trim().toLowerCase(),
+        password: password.value,
+        passwordConfirmation: password2.value,
+      })
     } else {
-      console.log('Login unsuccessful: invalid email or password')
-      error.value = 'Invalid email or password'
+      await login(email.value.trim().toLowerCase(), password.value)
     }
+
+    password.value = ''
+    password2.value = ''
+    await router.push('/dashboard')
+  } catch (cause) {
+    error.value = cause instanceof Error ? cause.message : 'Could not sign in. Please try again.'
+  } finally {
+    loading.value = false
   }
 }
 

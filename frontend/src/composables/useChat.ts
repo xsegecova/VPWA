@@ -61,8 +61,6 @@ export function useChat() {
     activeChannelName: channel.activeChannelName,
     activeChannel: channel.activeChannel,
     commandError: channel.commandError,
-    commandMessage: channel.commandMessage,
-    commandMessageType: channel.commandMessageType,
     text: channel.text,
     refreshChannels: channel.refreshChannels,
     loadMessages: channel.loadMessages,
@@ -73,6 +71,7 @@ export function useChat() {
     kickUserFromChannel: channel.kickUserFromChannel,
     leaveChannel: channel.leaveChannel,
     showChannelInfo: channel.showChannelInfo,
+    inviteUser: channel.inviteUser,
   })
 
   watch(
@@ -129,12 +128,13 @@ export function useChat() {
   }
 
   onMounted(() => {
-    channel.refresh()
+    channel.startSync()
     window.addEventListener(backendChangeEvent, refreshFromEvent)
     window.addEventListener('storage', refreshFromEvent)
   })
 
   onUnmounted(() => {
+    channel.stopSync()
     window.removeEventListener(backendChangeEvent, refreshFromEvent)
     window.removeEventListener('storage', refreshFromEvent)
   })

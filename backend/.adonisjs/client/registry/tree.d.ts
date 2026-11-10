@@ -11,6 +11,17 @@ export interface ApiDefinition {
     }
   }
   profile: {
+    channels: {
+      index: typeof routes['profile.channels.index']
+      store: typeof routes['profile.channels.store']
+      leave: typeof routes['profile.channels.leave']
+    }
+    invites: {
+      index: typeof routes['profile.invites.index']
+      accept: typeof routes['profile.invites.accept']
+      destroy: typeof routes['profile.invites.destroy']
+      store: typeof routes['profile.invites.store']
+    }
     profile: {
       show: typeof routes['profile.profile.show']
     }

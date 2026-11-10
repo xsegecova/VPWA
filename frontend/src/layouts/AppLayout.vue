@@ -136,6 +136,7 @@
     <ChannelDrawer
       :drawer-open="leftDrawerOpen"
       :invites="invites"
+      :pending-invite-ids="pendingInviteIds"
       :sorted-channels="sortedChannels"
       :active-channel-name="activeChannelName"
       :notifications-direct-only="notificationsDirectOnly"
@@ -150,7 +151,12 @@
       @open-channel="openChannel"
     />
 
-    <q-dialog v-model="showCreateChannel" transition-show="scale" transition-hide="scale">
+    <q-dialog
+      v-model="showCreateChannel"
+      :persistent="creatingChannel"
+      transition-show="scale"
+      transition-hide="scale"
+    >
       <q-card dark class="create-channel-card">
         <q-card-section>
           <div class="text-h6">Create a channel</div>
@@ -164,12 +170,12 @@
             v-model="newChannelName"
             label="Názov kanála"
             dark
-            :error="createChannelMessageType === 'error'"
+            :error="createChannelMessage.length > 0"
           />
           <div
             v-if="createChannelMessage"
-            class="channel-message"
-            :class="`channel-message--${createChannelMessageType}`"
+            class="channel-message channel-message--error"
+            role="alert"
           >
             {{ createChannelMessage }}
           </div>
@@ -183,9 +189,14 @@
         </q-card-section>
 
         <q-card-actions align="right">
-          <q-btn flat label="Cancel" v-close-popup />
+          <q-btn flat label="Cancel" :disable="creatingChannel" v-close-popup />
 
-          <q-btn color="primary" label="Create channel" @click="confirmCreateChannel" />
+          <q-btn
+            color="primary"
+            label="Create channel"
+            :loading="creatingChannel"
+            @click="confirmCreateChannel"
+          />
         </q-card-actions>
       </q-card>
     </q-dialog>
@@ -196,10 +207,11 @@
           <div class="text-body2 text-grey-5 q-mt-sm">
             Are you sure you want to end your current session?
           </div>
+          <div v-if="logoutError" role="alert" class="text-negative q-mt-sm">{{ logoutError }}</div>
         </q-card-section>
         <q-card-actions align="right">
-          <q-btn flat label="Cancel" v-close-popup />
-          <q-btn color="negative" label="Log out" @click="confirmLogout" />
+          <q-btn flat label="Cancel" :disable="loggingOut" v-close-popup />
+          <q-btn color="negative" label="Log out" :loading="loggingOut" @click="confirmLogout" />
         </q-card-actions>
       </q-card>
     </q-dialog>
@@ -212,8 +224,6 @@
       <ChatCommandInput
         :text="text"
         :command-error="commandError"
-        :command-message="commandMessage"
-        :command-message-type="commandMessageType"
         :command-index="commandIndex"
         :filtered-commands="filteredCommands"
         @update:text="updateTerminalText"
@@ -230,20 +240,20 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { useChat } from '@/composables/useChat'
-import { createChannel, userStatuses } from '@/composables/tempBackend'
+import { userStatuses } from '@/composables/tempBackend'
+import { joinChannel } from '@/services/channels'
 import ChannelDrawer from '@/components/ChannelDrawer.vue'
 import ChatCommandInput from '@/components/ChatCommandInput.vue'
 
 const {
   invites,
+  pendingInviteIds,
   refreshChannels,
   activeChannelName,
   openChannel,
   sendMessage,
   text,
   commandError,
-  commandMessage,
-  commandMessageType,
   setCurrentMessage,
   userStatus,
   notificationsDirectOnly,
@@ -262,11 +272,13 @@ const {
 } = useChat()
 const currentUser = sessionStorage.getItem('serpent-current-user') ?? 'Unknown user'
 const showCreateChannel = ref(false)
+const creatingChannel = ref(false)
 const newChannelName = ref('')
 const newChannelStatus = ref<'public' | 'private'>('public')
 const createChannelMessage = ref('')
-const createChannelMessageType = ref<'success' | 'error'>('success')
 const showLogoutConfirm = ref(false)
+const logoutError = ref('')
+const loggingOut = ref(false)
 
 const leftDrawerOpen = ref(false)
 function toggleLeftDrawer() {
@@ -285,12 +297,23 @@ const statusLabel = computed(() => {
 })
 
 function requestLogout() {
+  logoutError.value = ''
   showLogoutConfirm.value = true
 }
 
-function confirmLogout() {
-  showLogoutConfirm.value = false
-  logoutFromChat()
+async function confirmLogout() {
+  if (loggingOut.value) return
+  loggingOut.value = true
+  logoutError.value = ''
+  try {
+    await logoutFromChat()
+    showLogoutConfirm.value = false
+  } catch (error) {
+    logoutError.value =
+      error instanceof Error ? error.message : 'Could not log out. Please try again.'
+  } finally {
+    loggingOut.value = false
+  }
 }
 
 function submitTerminal() {
@@ -337,27 +360,30 @@ function selectCommand(commandName: string) {
   setCurrentMessage('')
 }
 
-function confirmCreateChannel() {
+async function confirmCreateChannel() {
+  if (creatingChannel.value) return
   const name = newChannelName.value.trim()
 
   if (!name) {
-    createChannelMessageType.value = 'error'
     createChannelMessage.value = 'Channel name is required'
     return
   }
 
+  creatingChannel.value = true
+  createChannelMessage.value = ''
   try {
-    createChannel(name, newChannelStatus.value === 'private')
-    refreshChannels()
-    activeChannelName.value = name
+    const channel = await joinChannel(name, newChannelStatus.value === 'private')
+    showCreateChannel.value = false
     newChannelName.value = ''
     newChannelStatus.value = 'public'
-    createChannelMessageType.value = 'success'
-    createChannelMessage.value = `Channel "${name}" created successfully`
+
+    if (await refreshChannels()) {
+      activeChannelName.value = channel.name
+    }
   } catch (error) {
-    console.error('Could not create channel', error)
-    createChannelMessageType.value = 'error'
     createChannelMessage.value = error instanceof Error ? error.message : 'Could not create channel'
+  } finally {
+    creatingChannel.value = false
   }
 }
 </script>
@@ -452,10 +478,6 @@ function confirmCreateChannel() {
 .channel-message {
   margin-top: 8px;
   font-size: 0.85rem;
-}
-
-.channel-message--success {
-  color: #a3d977;
 }
 
 .channel-message--error {

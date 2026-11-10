@@ -7,6 +7,8 @@ import {
 } from 'vue-router'
 
 import routes from './routes.js'
+import { clearSession, fetchProfile, hasAccessToken } from '@/services/auth'
+import { ApiError } from '@/services/api'
 
 /*
  * If not building with SSR mode, you can
@@ -34,17 +36,19 @@ export default defineRouter((/* { store, ssrContext } */) => {
     history: createHistory(import.meta.env.QUASAR_VUE_ROUTER_BASE),
   })
 
-  Router.beforeEach((to) => {
-    if (to.path === '/') {
-      sessionStorage.removeItem('serpent-current-user')
-      return true
-    }
+  Router.beforeEach(async (to) => {
+    if (to.matched.some((record) => record.meta.requiresAuth)) {
+      if (!hasAccessToken()) {
+        clearSession()
+        return '/'
+      }
 
-    if (
-      to.matched.some(record => record.meta.requiresAuth) &&
-      !sessionStorage.getItem('serpent-current-user')
-    ) {
-      return '/'
+      try {
+        await fetchProfile()
+      } catch (error) {
+        if (error instanceof ApiError && error.status === 401) clearSession()
+        return '/'
+      }
     }
 
     return true

@@ -76,12 +76,16 @@
                 : `You will leave ${activeChannelName}.`
             }}
           </div>
+          <div v-if="channelActionError" role="alert" class="text-negative q-mt-sm">
+            {{ channelActionError }}
+          </div>
         </q-card-section>
         <q-card-actions align="right">
-          <q-btn flat label="Cancel" v-close-popup />
+          <q-btn flat label="Cancel" :disable="performingChannelAction" v-close-popup />
           <q-btn
             color="negative"
             :label="isChannelAdmin ? 'Delete channel' : 'Leave channel'"
+            :loading="performingChannelAction"
             @click="executeChannelAction"
           />
         </q-card-actions>
@@ -147,6 +151,7 @@ const {
   activeChannelName,
   activeChannel,
   cancelActiveChannel,
+  commandError,
   isChannelAdmin,
   messageMentionsUser,
   showChannelInfo,
@@ -158,6 +163,8 @@ const visibleMessageCount = ref(pageSize)
 const messageScroll = ref<HTMLDivElement | null>(null)
 const isNearBottom = ref(true)
 const showChannelActionConfirm = ref(false)
+const performingChannelAction = ref(false)
+const channelActionError = ref('')
 const selectedDraftUser = ref<string | null>(null)
 
 const visibleMessages = computed(() => channelMessages.value.slice(-visibleMessageCount.value))
@@ -216,13 +223,23 @@ watch(
 )
 
 function confirmCancelChannel() {
+  channelActionError.value = ''
   showChannelActionConfirm.value = true
 }
 
-function executeChannelAction() {
-  if (cancelActiveChannel()) {
-    showChannelActionConfirm.value = false
-    showChannelInfo.value = false
+async function executeChannelAction() {
+  if (performingChannelAction.value) return
+  performingChannelAction.value = true
+  channelActionError.value = ''
+  try {
+    if (await cancelActiveChannel()) {
+      showChannelActionConfirm.value = false
+      showChannelInfo.value = false
+    } else {
+      channelActionError.value = commandError.value || 'Could not leave the channel'
+    }
+  } finally {
+    performingChannelAction.value = false
   }
 }
 

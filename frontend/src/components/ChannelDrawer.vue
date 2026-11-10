@@ -29,10 +29,7 @@
         <q-icon name="fiber_new" color="primary" class="q-mr-sm" />
         New invitations
       </q-item-label>
-      <q-item
-        v-for="invite in invites"
-        :key="`${invite.sender}-${invite.channel}-${invite.sendTime}`"
-      >
+      <q-item v-for="invite in invites" :key="invite.id" class="invitation-item">
         <q-item-section class="channel-content">
           <q-item-label class="channel-text">{{ invite.channel }}</q-item-label>
           <q-item-label caption>Invited by {{ invite.sender }}</q-item-label>
@@ -46,6 +43,7 @@
               icon="check"
               color="positive"
               aria-label="Accept invitation"
+              :disable="pendingInviteIds.has(invite.id)"
               @click="$emit('accept-invite', invite)"
             />
             <q-btn
@@ -55,6 +53,7 @@
               icon="close"
               color="negative"
               aria-label="Reject invitation"
+              :disable="pendingInviteIds.has(invite.id)"
               @click="$emit('reject-invite', invite)"
             />
           </div>
@@ -116,11 +115,13 @@
 </template>
 
 <script setup lang="ts">
-import type { Channel, Invite } from '@/composables/tempBackend'
+import type { Channel } from '@/composables/tempBackend'
+import type { ApiInvite } from '@/services/invites'
 import type { MessageMentionMatcher } from '@/composables/useChat'
 
 const props = defineProps<{
-  invites: Invite[]
+  invites: ApiInvite[]
+  pendingInviteIds: Set<number>
   sortedChannels: Channel[]
   activeChannelName: string | null
   drawerOpen: boolean
@@ -133,8 +134,8 @@ const props = defineProps<{
 
 defineEmits<{
   'create-channel': []
-  'accept-invite': [invite: Invite]
-  'reject-invite': [invite: Invite]
+  'accept-invite': [invite: ApiInvite]
+  'reject-invite': [invite: ApiInvite]
   'open-channel': [name: string]
   'update:drawer-open': [open: boolean]
 }>()
@@ -168,6 +169,12 @@ function channelClasses(channel: Channel) {
 <style scoped>
 .channel-drawer :deep(.q-drawer__content) {
   overflow-y: auto;
+}
+
+.invitation-item {
+  margin: 0 8px 6px;
+  background: rgba(209, 164, 93, 0.14);
+  border-left: 3px solid #d1a45d;
 }
 
 .chat-list-header {

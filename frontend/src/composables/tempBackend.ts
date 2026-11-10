@@ -1,3 +1,5 @@
+import { hasAccessToken } from '@/services/auth'
+
 export type UserStatus = 0 | 1 | 2
 
 export const userStatuses = {
@@ -57,6 +59,8 @@ export const backendChangeEvent = 'serpent-backend-change'
 
 // load table from JSON
 function load<T>(key: string): T[] {
+  // A PostgreSQL account must never inherit prototype data by matching a nickname.
+  if (hasAccessToken()) return []
   const saved = localStorage.getItem(key)
   if (!saved) return []
 
@@ -71,6 +75,8 @@ function load<T>(key: string): T[] {
 
 //save table to JSON
 function save<T>(key: string, data: T[]): void {
+  // Server accounts must use API endpoints when each chat feature is connected.
+  if (hasAccessToken()) throw new Error('This chat action is not available yet.')
   localStorage.setItem(key, JSON.stringify(data))
   // (new data to show) callback simulation
   if (typeof window !== 'undefined') {
@@ -166,6 +172,7 @@ export function createChannel(name: string, isPrivate: boolean): Channel {
 }
 
 export function getChannels(): Channel[] {
+  if (hasAccessToken()) return []
   const saved = localStorage.getItem(channelsKey)
   if (!saved) return []
 

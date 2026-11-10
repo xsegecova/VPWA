@@ -1,28 +1,32 @@
 import { computed, ref } from 'vue'
 import {
-  acceptInvite as acceptBackendInvite,
   changeNotificationPreference,
   changeUserStatus,
-  getChannelsForUser,
-  getInvitesForUser,
   getMessages,
   updateCurrentMessage,
   getUser,
   kickUserFromChannel,
-  leaveChannel,
   getCurNickname,
-  logout as logoutBackend,
-  rejectInvite as rejectBackendInvite,
   sendMessage as saveMessage,
   userStatuses,
   type Channel,
-  type Invite,
   type UserStatus,
 } from './tempBackend'
+import { hasAccessToken, logout as logoutFromApi } from '@/services/auth'
+import { TOKEN_KEY } from '@/services/api'
+import { fetchChannels, leaveChannel as leaveChannelFromApi } from '@/services/channels'
+import {
+  sendInvite,
+  fetchInvites,
+  acceptInvite as acceptInviteFromApi,
+  rejectInvite as rejectInviteFromApi,
+  type ApiInvite,
+} from '@/services/invites'
 
 export type MessageMentionMatcher = (text: string, nickname: string) => boolean
 
 type ChannelState = ReturnType<typeof createChannelState>
+type ServerChannel = Channel & { id: number }
 let sharedChannelState: ChannelState | null = null
 
 export function getCurrentUser() {
@@ -43,19 +47,49 @@ export function useChannel() {
 }
 
 function createChannelState() {
-  const nickname = getCurNickname()
-  const channels = ref<Channel[]>(nickname ? getChannelsForUser() : [])
-  const invites = ref<Invite[]>([])
+  const channels = ref<ServerChannel[]>([])
+  const invites = ref<ApiInvite[]>([])
+  const pendingInviteIds = ref(new Set<number>())
   const messages = ref<ReturnType<typeof getMessages>>([])
   const activeChannelName = ref<string | null>(null)
   const userStatus = ref<UserStatus>(userStatuses.online)
   const notificationsDirectOnly = ref(false)
   const text = ref('')
   const commandError = ref('')
-  const commandMessage = ref('')
-  const commandMessageType = ref<'success' | 'error'>('success')
   const showChannelInfo = ref(false)
-  let loadedUser = nickname
+  let loadedToken = sessionStorage.getItem(TOKEN_KEY)
+  let refreshVersion = 0
+  let syncUsers = 0
+  let syncTimer: ReturnType<typeof setInterval> | null = null
+  let syncing = false
+
+  async function syncFromServer() {
+    if (syncing || !hasAccessToken()) return
+    syncing = true
+    try {
+      await refreshChannels()
+    } finally {
+      syncing = false
+    }
+  }
+
+  function startSync() {
+    if (++syncUsers !== 1) return
+    void syncFromServer()
+    syncTimer = setInterval(() => {
+      void syncFromServer()
+    }, 3000)
+    window.addEventListener('focus', syncFromServer)
+    document.addEventListener('visibilitychange', syncFromServer)
+  }
+
+  function stopSync() {
+    if (syncUsers === 0 || --syncUsers !== 0) return
+    if (syncTimer) clearInterval(syncTimer)
+    syncTimer = null
+    window.removeEventListener('focus', syncFromServer)
+    document.removeEventListener('visibilitychange', syncFromServer)
+  }
 
   const activeChannel = computed(
     () => channels.value.find((channel) => channel.name === activeChannelName.value) ?? null,
@@ -119,6 +153,12 @@ function createChannelState() {
   }
 
   function loadMessages() {
+    // Messages will be loaded from their own API endpoint in the next step.
+    // A server channel must never fall back to the local prototype history.
+    if (hasAccessToken()) {
+      messages.value = activeChannel.value?.messages ?? []
+      return
+    }
     const currentNickname = getCurNickname()
     if (!activeChannelName.value || !currentNickname) {
       messages.value = []
@@ -130,16 +170,42 @@ function createChannelState() {
     messages.value = getMessages(activeChannelName.value)
   }
 
-  function refreshChannels() {
-    const currentNickname = getCurNickname()
-    if (currentNickname !== loadedUser) {
-      activeChannelName.value = null
+  async function refreshChannels() {
+    const version = ++refreshVersion
+    const token = sessionStorage.getItem(TOKEN_KEY)
+    if (!token || token !== loadedToken) {
+      channels.value = []
+      invites.value = []
       messages.value = []
-      loadedUser = currentNickname
+      activeChannelName.value = null
+      loadedToken = token
+    }
+    if (!token) return false
+
+    try {
+      const [serverChannels, serverInvites] = await Promise.all([fetchChannels(), fetchInvites()])
+      // Discard responses belonging to a session that has since logged out.
+      if (token !== sessionStorage.getItem(TOKEN_KEY) || version !== refreshVersion) return false
+      channels.value = serverChannels.map((channel) => ({
+        id: channel.id,
+        name: channel.name,
+        isPrivate: channel.isPrivate,
+        owner: channel.owner.nickname,
+        people: channel.people,
+        messages: [],
+        currentMessages: [],
+      }))
+      invites.value = serverInvites
+    } catch (error) {
+      if (token !== sessionStorage.getItem(TOKEN_KEY) || version !== refreshVersion) return false
+      channels.value = []
+      invites.value = []
+      messages.value = []
+      activeChannelName.value = null
+      commandError.value = error instanceof Error ? error.message : 'Could not load channels'
+      return false
     }
 
-    channels.value = currentNickname ? getChannelsForUser() : []
-    invites.value = currentNickname ? getInvitesForUser() : []
     refreshUserState()
 
     if (
@@ -152,6 +218,7 @@ function createChannelState() {
     if (!activeChannelName.value && channels.value.length > 0) {
       activeChannelName.value = channels.value[0].name
     }
+    return true
   }
 
   function requireOnlineUser(message: string): string | null {
@@ -165,13 +232,14 @@ function createChannelState() {
   }
 
   function setCurrentMessage(text: string) {
+    if (hasAccessToken()) return
     if (!activeChannelName.value || !getCurNickname()) return
     updateCurrentMessage(activeChannelName.value, text)
     refreshChannels()
   }
 
-  function refresh() {
-    refreshChannels()
+  async function refresh() {
+    await refreshChannels()
     loadMessages()
   }
 
@@ -196,40 +264,85 @@ function createChannelState() {
       console.error('Could not change channel activity preference', error)
     }
   }
+  async function inviteUser(nickname: string): Promise<void> {
+    const channel = activeChannel.value
 
-  function acceptInvite(invite: Invite) {
-    const currentNickname = requireOnlineUser('You must be online to manage invitations')
-    if (!currentNickname) return
+    if (!channel) {
+      throw new Error('Najprv otvor kanál.')
+    }
+
+    await sendInvite(channel.id, nickname)
+  }
+
+  async function acceptInvite(invite: ApiInvite) {
+    if (pendingInviteIds.value.has(invite.id)) return
+    pendingInviteIds.value.add(invite.id)
+    const token = sessionStorage.getItem(TOKEN_KEY)
+    commandError.value = ''
     try {
-      acceptBackendInvite(invite)
-      refreshChannels()
-      activeChannelName.value = invite.channel
+      const channel = await acceptInviteFromApi(invite.id)
+      if (token !== sessionStorage.getItem(TOKEN_KEY)) return
+      refreshVersion++
+      invites.value = invites.value.filter((item) => item.id !== invite.id)
+      if (await refreshChannels()) activeChannelName.value = channel.name
     } catch (error) {
-      console.error('Could not accept invite', error)
+      if (token === sessionStorage.getItem(TOKEN_KEY)) {
+        commandError.value = error instanceof Error ? error.message : 'Could not accept invitation'
+      }
+    } finally {
+      pendingInviteIds.value.delete(invite.id)
     }
   }
 
-  function rejectInvite(invite: Invite) {
-    const currentNickname = requireOnlineUser('You must be online to manage invitations')
-    if (!currentNickname) return
+  async function rejectInvite(invite: ApiInvite) {
+    if (pendingInviteIds.value.has(invite.id)) return
+    pendingInviteIds.value.add(invite.id)
+    const token = sessionStorage.getItem(TOKEN_KEY)
+    commandError.value = ''
     try {
-      rejectBackendInvite(invite)
-      refreshChannels()
+      await rejectInviteFromApi(invite.id)
+      if (token !== sessionStorage.getItem(TOKEN_KEY)) return
+      refreshVersion++
+      invites.value = invites.value.filter((item) => item.id !== invite.id)
+      await refreshChannels()
     } catch (error) {
-      console.error('Could not reject invite', error)
+      if (token === sessionStorage.getItem(TOKEN_KEY)) {
+        commandError.value = error instanceof Error ? error.message : 'Could not reject invitation'
+      }
+    } finally {
+      pendingInviteIds.value.delete(invite.id)
     }
   }
 
-  function cancelActiveChannel(): boolean {
+  async function leaveChannel(channelName: string) {
+    const channel = channels.value.find((item) => item.name === channelName)
+    if (!channel) throw new Error('Select a channel before leaving it.')
+
+    const token = sessionStorage.getItem(TOKEN_KEY)
+    await leaveChannelFromApi(channel.id)
+    if (token !== sessionStorage.getItem(TOKEN_KEY)) return
+
+    // Invalidate any list request started before the channel was removed.
+    refreshVersion++
+    channels.value = channels.value.filter((item) => item.id !== channel.id)
+    if (activeChannelName.value === channelName) {
+      activeChannelName.value = null
+      messages.value = []
+      showChannelInfo.value = false
+    }
+    await refreshChannels()
+  }
+
+  async function cancelActiveChannel(): Promise<boolean> {
     const currentNickname = getCurNickname()
     const channelName = activeChannelName.value
     if (!currentNickname || !channelName) return false
+    commandError.value = ''
     try {
-      leaveChannel(channelName)
-      refreshChannels()
+      await leaveChannel(channelName)
       return true
     } catch (error) {
-      console.error('Could not leave or cancel channel', error)
+      commandError.value = error instanceof Error ? error.message : 'Could not leave the channel'
       return false
     }
   }
@@ -238,8 +351,8 @@ function createChannelState() {
     activeChannelName.value = name
   }
 
-  function logout() {
-    logoutBackend()
+  async function logout() {
+    await logoutFromApi()
     activeChannelName.value = null
     messages.value = []
     channels.value = []
@@ -250,6 +363,7 @@ function createChannelState() {
   return {
     channels,
     invites,
+    pendingInviteIds,
     messages,
     activeChannelName,
     activeChannel,
@@ -257,8 +371,6 @@ function createChannelState() {
     userStatus,
     notificationsDirectOnly,
     commandError,
-    commandMessage,
-    commandMessageType,
     text,
     showChannelInfo,
     sortedChannels,
@@ -266,6 +378,8 @@ function createChannelState() {
     mentionedChannels,
     messageMentionsUser,
     refresh,
+    startSync,
+    stopSync,
     refreshChannels,
     loadMessages,
     requireOnlineUser,
@@ -280,5 +394,6 @@ function createChannelState() {
     kickUserFromChannel,
     leaveChannel,
     saveMessage,
+    inviteUser,
   }
 }

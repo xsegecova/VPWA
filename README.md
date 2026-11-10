@@ -13,3 +13,5 @@ pnpm install
 node ace generate:key
 
 pnpm add pg --pridanie postgreSQL
+pnpm add socket.io v backend
+pnpm add socket.io-client v frontend
