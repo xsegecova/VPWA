@@ -249,15 +249,28 @@ export default class SocketProvider {
               return saved
             })
 
-            this.io!.to(`channel:${data.channelId}`).emit('message:created', {
-              id: message.id,
-              channelId: message.channelId,
-              userId: message.userId,
-              nickname: socket.data.nickname,
-              text: message.text,
-              createdAt: message.createdAt.toISO(),
-              sendState: message.sendState,
-            })
+            // Notify every current member, including users viewing a different channel.
+            const recipients = await db
+              .from('channel_members')
+              .where('channel_id', message.channelId)
+              .whereNotIn(
+                'user_id',
+                db.from('channel_bans').where('channel_id', message.channelId).select('user_id')
+              )
+              .select('user_id')
+
+            const rooms = recipients.map((member) => `user:${member.user_id}`)
+            if (rooms.length > 0) {
+              this.io!.to(rooms).emit('message:created', {
+                id: message.id,
+                channelId: message.channelId,
+                userId: message.userId,
+                nickname: socket.data.nickname,
+                text: message.text,
+                createdAt: message.createdAt.toISO(),
+                sendState: message.sendState,
+              })
+            }
 
             reply({ ok: true })
           } catch {
