@@ -110,7 +110,6 @@
         :disable="!!historyError"
         @load="loadOlderMessages"
       >
-         #msg component
         <MessageBubble
           v-for="message in channelMessages"
           :key="message.id ?? message.kedy"
