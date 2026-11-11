@@ -2,6 +2,7 @@ import type { HttpContext } from '@adonisjs/core/http'
 import db from '@adonisjs/lucid/services/db'
 import Channel from '#models/channel'
 import { createChannelValidator } from '#validators/channel'
+import socketConnections from '#services/socket_connections'
 
 export default class ChannelsController {
   async index({ auth, response }: HttpContext) {
@@ -209,6 +210,7 @@ export default class ChannelsController {
       return response.forbidden({ message: 'Not a member of this channel' })
     }
 
+    socketConnections.leaveChannel(channelId, result === 'deleted' ? undefined : user.id)
     return response.noContent()
   }
 }

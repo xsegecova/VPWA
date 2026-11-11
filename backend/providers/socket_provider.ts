@@ -1,6 +1,7 @@
 import type { ApplicationService } from '@adonisjs/core/types'
 import { Server } from 'socket.io'
 import { Secret } from '@adonisjs/core/helpers'
+import socketConnections from '#services/socket_connections'
 
 export default class SocketProvider {
   private io?: Server
@@ -24,6 +25,7 @@ export default class SocketProvider {
         origin: ['http://localhost:9000', 'http://127.0.0.1:9000'],
       },
     })
+    socketConnections.attach(this.io)
     this.io.use(async (socket, next) => {
       try {
         const tokenValue = socket.handshake.auth.token
@@ -46,6 +48,7 @@ export default class SocketProvider {
 
         socket.data.userId = user.id
         socket.data.nickname = user.nickname
+        socket.data.tokenId = token.identifier
 
         next()
       } catch {
@@ -53,6 +56,8 @@ export default class SocketProvider {
       }
     })
     this.io.on('connection', (socket) => {
+      void socket.join(`user:${socket.data.userId}`)
+      void socket.join(`token:${socket.data.tokenId}`)
       socket.on(
         'messages:list',
         async (
@@ -141,27 +146,31 @@ export default class SocketProvider {
           }
 
           try {
-            const member = await db
-              .from('channel_members')
-              .where({
-                channel_id: channelId,
-                user_id: socket.data.userId,
-              })
-              .first()
-
-            const ban = await db
-              .from('channel_bans')
-              .where({
-                channel_id: channelId,
-                user_id: socket.data.userId,
-              })
-              .first()
-
-            if (!member || ban) {
+            const allowed = await db.transaction(async (trx) => {
+              // Serialize joining with leave/delete so a late join cannot undo removal.
+              const channel = await trx.from('channels').where('id', channelId).forUpdate().first()
+              if (!channel) return false
+              const member = await trx
+                .from('channel_members')
+                .where({
+                  channel_id: channelId,
+                  user_id: socket.data.userId,
+                })
+                .first()
+              const ban = await trx
+                .from('channel_bans')
+                .where({
+                  channel_id: channelId,
+                  user_id: socket.data.userId,
+                })
+                .first()
+              if (!member || ban) return false
+              await socket.join(`channel:${channelId}`)
+              return true
+            })
+            if (!allowed) {
               return reply({ ok: false, error: 'Nemáš prístup do kanála.' })
             }
-
-            await socket.join(`channel:${channelId}`) // if checks are successful join this socket connection to channels room
 
             reply({ ok: true })
           } catch {
@@ -263,6 +272,7 @@ export default class SocketProvider {
   }
 
   async shutdown() {
+    socketConnections.attach(undefined)
     if (this.io) {
       await new Promise<void>((resolve) => {
         this.io!.close(() => resolve())
