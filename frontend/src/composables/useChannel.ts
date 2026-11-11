@@ -16,6 +16,7 @@ import { TOKEN_KEY } from '@/services/api'
 import {
   fetchChannels,
   markChannelRead,
+  revokeChannelMember,
   leaveChannel as leaveChannelFromApi,
 } from '@/services/channels'
 import {
@@ -510,6 +511,28 @@ function createChannelState() {
     await sendInvite(channel.id, nickname)
   }
 
+  async function revokeUser(nickname: string): Promise<void> {
+    const channel = activeChannel.value
+    if (!channel) throw new Error('Open a channel before using /revoke')
+    await revokeChannelMember(channel.id, nickname)
+    await refreshChannels()
+  }
+
+  function receiveChannelRevoked(data: { channelId: number }) {
+    if (!hasAccessToken() || loadedToken !== sessionStorage.getItem(TOKEN_KEY)) return
+    const channel = channels.value.find((item) => item.id === data.channelId)
+    // Discard any channel list request that started before access was revoked.
+    refreshVersion++
+    channels.value = channels.value.filter((item) => item.id !== data.channelId)
+    invites.value = invites.value.filter((invite) => invite.channelId !== data.channelId)
+    if (channel && activeChannelName.value === channel.name) {
+      activeChannelName.value = null
+      messages.value = []
+      showChannelInfo.value = false
+      text.value = ''
+    }
+  }
+
   async function acceptInvite(invite: ApiInvite) {
     if (pendingInviteIds.value.has(invite.id)) return
     pendingInviteIds.value.add(invite.id)
@@ -639,6 +662,8 @@ function createChannelState() {
     leaveChannel,
     saveMessage,
     inviteUser,
+    revokeUser,
+    receiveChannelRevoked,
     receiveMessage,
   }
 }

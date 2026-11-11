@@ -66,9 +66,11 @@ export function useChat() {
     leaveChannel: channel.leaveChannel,
     showChannelInfo: channel.showChannelInfo,
     inviteUser: channel.inviteUser,
+    revokeUser: channel.revokeUser,
   })
 
-  watch( //reacts to the change of channel name
+  watch(
+    //reacts to the change of channel name
     channel.activeChannelName,
     () => {
       channel.showChannelInfo.value = false

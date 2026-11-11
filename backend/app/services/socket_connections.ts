@@ -16,6 +16,11 @@ class SocketConnections {
   disconnectToken(tokenId: string) {
     this.server?.in(`token:${tokenId}`).disconnectSockets(true)
   }
+
+  revokeChannelAccess(channelId: number, userId: number) {
+    this.leaveChannel(channelId, userId)
+    this.server?.to(`user:${userId}`).emit('channel:revoked', { channelId })
+  }
 }
 
 export default new SocketConnections()

@@ -1,7 +1,7 @@
 import type { HttpContext } from '@adonisjs/core/http'
 import db from '@adonisjs/lucid/services/db'
 import Channel from '#models/channel'
-import { createChannelValidator } from '#validators/channel'
+import { createChannelValidator, revokeChannelMemberValidator } from '#validators/channel'
 import socketConnections from '#services/socket_connections'
 
 export default class ChannelsController {
@@ -168,6 +168,61 @@ export default class ChannelsController {
 
     return response.status(result.created ? 201 : 200).send({ channel: result.channel })
   }
+  async revoke({ auth, params, request, response }: HttpContext) {
+    const user = auth.getUserOrFail()
+    const channelId = Number(params.id)
+    if (!Number.isSafeInteger(channelId) || channelId <= 0) {
+      return response.badRequest({ message: 'Invalid channel ID.' })
+    }
+    const { nickname } = await request.validateUsing(revokeChannelMemberValidator)
+
+    const result = await db.transaction(async (trx) => {
+      // Use the same lock as invite/accept/join so revocation cannot leave an old invitation.
+      const channel = await trx.from('channels').where('id', channelId).forUpdate().first()
+      if (!channel) return { status: 404, error: 'Channel does not exist.' }
+      if (!channel.is_private || channel.owner_id !== user.id) {
+        return { status: 403, error: 'Only the owner of a private channel can use /revoke.' }
+      }
+      const membership = await trx
+        .from('channel_members')
+        .where({ channel_id: channelId, user_id: user.id })
+        .first()
+      const ban = await trx
+        .from('channel_bans')
+        .where({ channel_id: channelId, user_id: user.id })
+        .first()
+      if (!membership || ban) return { status: 403, error: 'You cannot manage this channel.' }
+
+      const target = await trx.from('users').where('nickname', nickname).first()
+      if (!target) return { status: 404, error: 'User does not exist.' }
+      if (target.id === user.id) {
+        return {
+          status: 403,
+          error: 'You cannot revoke yourself. Use /quit to delete the channel.',
+        }
+      }
+
+      const removedMembers = await trx
+        .from('channel_members')
+        .where({ channel_id: channelId, user_id: target.id })
+        .delete()
+        .returning('id')
+      const removedInvites = await trx
+        .from('invites')
+        .where({ channel_id: channelId, receiver_id: target.id })
+        .delete()
+        .returning('id')
+      if (!removedMembers.length && !removedInvites.length) {
+        return { status: 404, error: 'User is not a member and has no pending invitation.' }
+      }
+      return { status: 204, userId: target.id as number }
+    })
+
+    if ('error' in result) return response.status(result.status).send({ message: result.error })
+    socketConnections.revokeChannelAccess(channelId, result.userId)
+    return response.noContent()
+  }
+
   async leave({ auth, params, response }: HttpContext) {
     const user = auth.getUserOrFail()
     const channelId = Number(params.id)

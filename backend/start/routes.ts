@@ -28,6 +28,7 @@ router
       .group(() => {
         router.post('channels', [ChannelsController, 'store'])
         router.post('channels/:id/read', [ChannelsController, 'markRead'])
+        router.post('channels/:id/revoke', [ChannelsController, 'revoke'])
         router.post('channels/:id/invites', [InvitesController, 'store'])
         router.post('invites/:id/accept', [InvitesController, 'accept'])
         router.post('logout', [controllers.AccessTokens, 'destroy'])

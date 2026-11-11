@@ -32,6 +32,12 @@ const routes = {
     tokens: [[0,"api"],[0,"v1"],[0,"account"],[0,"channels"],[1,"id"],[0,"read"]],
     types: placeholder as Registry['profile.channels.mark_read']['types'],
   },
+  'profile.channels.revoke': {
+    methods: ["POST"],
+    pattern: '/api/v1/account/channels/:id/revoke',
+    tokens: [[0,"api"],[0,"v1"],[0,"account"],[0,"channels"],[1,"id"],[0,"revoke"]],
+    types: placeholder as Registry['profile.channels.revoke']['types'],
+  },
   'profile.invites.store': {
     methods: ["POST"],
     pattern: '/api/v1/account/channels/:id/invites',

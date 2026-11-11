@@ -8,6 +8,7 @@ export type ScannedRoutes = {
     'auth.access_tokens.store': { paramsTuple?: []; params?: {} }
     'profile.channels.store': { paramsTuple?: []; params?: {} }
     'profile.channels.mark_read': { paramsTuple: [ParamValue]; params: {'id': ParamValue} }
+    'profile.channels.revoke': { paramsTuple: [ParamValue]; params: {'id': ParamValue} }
     'profile.invites.store': { paramsTuple: [ParamValue]; params: {'id': ParamValue} }
     'profile.invites.accept': { paramsTuple: [ParamValue]; params: {'id': ParamValue} }
     'profile.access_tokens.destroy': { paramsTuple?: []; params?: {} }
@@ -22,6 +23,7 @@ export type ScannedRoutes = {
     'auth.access_tokens.store': { paramsTuple?: []; params?: {} }
     'profile.channels.store': { paramsTuple?: []; params?: {} }
     'profile.channels.mark_read': { paramsTuple: [ParamValue]; params: {'id': ParamValue} }
+    'profile.channels.revoke': { paramsTuple: [ParamValue]; params: {'id': ParamValue} }
     'profile.invites.store': { paramsTuple: [ParamValue]; params: {'id': ParamValue} }
     'profile.invites.accept': { paramsTuple: [ParamValue]; params: {'id': ParamValue} }
     'profile.access_tokens.destroy': { paramsTuple?: []; params?: {} }

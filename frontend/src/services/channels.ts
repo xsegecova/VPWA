@@ -45,3 +45,10 @@ export async function joinChannel(name: string, isPrivate: boolean): Promise<Api
 export async function leaveChannel(channelId: number): Promise<void> {
   await apiRequest(`/account/channels/${channelId}/membership`, { method: 'DELETE' })
 }
+
+export async function revokeChannelMember(channelId: number, nickname: string): Promise<void> {
+  await apiRequest(`/account/channels/${channelId}/revoke`, {
+    method: 'POST',
+    body: JSON.stringify({ nickname }),
+  })
+}

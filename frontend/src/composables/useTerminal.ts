@@ -10,6 +10,7 @@ type Command = {
 const commands: Command[] = [
   { name: '/join', syntax: '/join {channelName} [private]' },
   { name: '/invite', syntax: '/invite {nickname}' },
+  { name: '/revoke', syntax: '/revoke {nickname}' },
   { name: '/kick', syntax: '/kick {nickname}' },
   { name: '/leave', syntax: '/leave' },
   { name: '/quit', syntax: '/quit' },
@@ -33,6 +34,7 @@ type ChannelActions = {
   leaveChannel: (channel: string) => Promise<void>
   showChannelInfo: Ref<boolean>
   inviteUser: (nickname: string) => Promise<void>
+  revokeUser: (nickname: string) => Promise<void>
 }
 
 export function useTerminal(channel: ChannelActions) {
@@ -86,6 +88,28 @@ export function useTerminal(channel: ChannelActions) {
         channel.setCurrentMessage('')
       } catch (error) {
         commandError.value = error instanceof Error ? error.message : 'Could not send invitation'
+      }
+      return
+    }
+
+    if (commandName === '/revoke') {
+      const target = parts[1]
+      const activeChannel = channel.activeChannel.value
+      if (!target || parts.length !== 2 || !activeChannel) {
+        commandError.value = 'Usage: /revoke {nickname} while a private channel is open'
+        return
+      }
+      if (!channel.requireOnlineUser('You must be online to revoke access')) return
+      if (!activeChannel.isPrivate || activeChannel.owner !== nickname) {
+        commandError.value = 'Only the owner of a private channel can use /revoke'
+        return
+      }
+      try {
+        await channel.revokeUser(target)
+        text.value = ''
+        channel.setCurrentMessage('')
+      } catch (error) {
+        commandError.value = error instanceof Error ? error.message : 'Could not revoke access'
       }
       return
     }

@@ -14,6 +14,7 @@ export interface ApiDefinition {
     channels: {
       store: typeof routes['profile.channels.store']
       markRead: typeof routes['profile.channels.mark_read']
+      revoke: typeof routes['profile.channels.revoke']
       index: typeof routes['profile.channels.index']
       leave: typeof routes['profile.channels.leave']
     }

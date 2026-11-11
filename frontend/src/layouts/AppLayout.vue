@@ -272,6 +272,7 @@ const {
   logout: logoutFromChat,
   activeChannel,
   receiveMessage,
+  receiveChannelRevoked,
   loadChannelHistory,
 } = useChat()
 
@@ -281,6 +282,7 @@ function handleSocketError(error: Error) {
 
 onMounted(() => {
   socket.on('message:created', receiveMessage)
+  socket.on('channel:revoked', receiveChannelRevoked)
   socket.on('connect_error', handleSocketError)
   socket.on('connect', joinActiveChannel)
   socket.connect()
@@ -288,12 +290,14 @@ onMounted(() => {
 
 onUnmounted(() => {
   socket.off('message:created', receiveMessage)
+  socket.off('channel:revoked', receiveChannelRevoked)
   socket.off('connect_error', handleSocketError)
   socket.off('connect', joinActiveChannel)
   socket.disconnect()
 })
 
-watch( //react to the change of channel ID
+watch(
+  //react to the change of channel ID
   () => activeChannel.value?.id,
   () => joinActiveChannel(),
 )
@@ -303,26 +307,25 @@ function joinActiveChannel() {
 
   if (!socket.connected || !channelId) return
 
-  socket
-    .timeout(5000)
-    .emit( // sends the event to backend
-      'channel:join', // event name
-      channelId, // info that we send
-      (error: Error | null, result?: { ok: boolean; error?: string }) => {
-        if (activeChannel.value?.id !== channelId) return
+  socket.timeout(5000).emit(
+    // sends the event to backend
+    'channel:join', // event name
+    channelId, // info that we send
+    (error: Error | null, result?: { ok: boolean; error?: string }) => {
+      if (activeChannel.value?.id !== channelId) return
 
-        if (error) {
-          commandError.value = 'Server did not respond'
-          return
-        }
+      if (error) {
+        commandError.value = 'Server did not respond'
+        return
+      }
 
-        if (!result?.ok) {
-          commandError.value = result?.error || 'Connection to channel failed'
-          return
-        }
-        void loadChannelHistory(channelId) // load channel history
-      },
-    )
+      if (!result?.ok) {
+        commandError.value = result?.error || 'Connection to channel failed'
+        return
+      }
+      void loadChannelHistory(channelId) // load channel history
+    },
+  )
 }
 
 const currentUser = sessionStorage.getItem('serpent-current-user') ?? 'Unknown user'
