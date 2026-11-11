@@ -93,19 +93,31 @@
     </q-dialog>
 
     <div ref="messageScroll" class="message-scroll" @scroll="updateScrollPosition">
+      <div v-if="historyError" role="alert" class="text-negative q-pa-sm">
+        {{ historyError }}
+        <q-btn flat dense label="Retry" @click="retryHistory" />
+      </div>
+      <div v-if="historyLoading" class="row justify-center q-pa-md">
+        <q-spinner-dots color="primary" size="28px" />
+      </div>
       <q-infinite-scroll
-        :key="activeChannelName ?? 'no-channel'"
+        ref="infiniteScroll"
+        v-if="historyLoaded && !historyLoading"
+        :key="activeChannel?.id"
         reverse
-        scroll-target=".message-scroll"
+        :scroll-target="messageScroll ?? undefined"
         :offset="120"
-        :disable="!hasMoreMessages"
+        :disable="!!historyError"
         @load="loadOlderMessages"
       >
         <div
-          v-for="message in visibleMessages"
-          :key="message.kedy"
+          v-for="message in channelMessages"
+          :key="message.id ?? message.kedy"
           class="message-wrapper"
-          :class="{ 'mentioned-message': messageMentionsUser(message.text, currentUser) }"
+          :class="{
+            'received-message': message.fromUser !== currentUser,
+            'mentioned-message': messageMentionsUser(message.text, currentUser),
+          }"
         >
           <div class="message-name">{{ message.fromUser }}</div>
           <div class="user-message">{{ message.text }}</div>
@@ -143,6 +155,7 @@
 
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
+import type { QInfiniteScroll } from 'quasar'
 import { useChat } from '@/composables/useChat'
 import { getUser, userStatuses } from '@/composables/tempBackend'
 
@@ -156,19 +169,23 @@ const {
   messageMentionsUser,
   showChannelInfo,
   currentMessages,
+  loadChannelHistory,
+  loadOlderChannelMessages,
+  historyLoaded,
+  historyLoading,
+  historyLoadingOlder,
+  hasOlderMessages,
+  historyError,
 } = useChat()
 const currentUser = sessionStorage.getItem('serpent-current-user') ?? ''
-const pageSize = 30
-const visibleMessageCount = ref(pageSize)
 const messageScroll = ref<HTMLDivElement | null>(null)
+const infiniteScroll = ref<QInfiniteScroll | null>(null)
 const isNearBottom = ref(true)
 const showChannelActionConfirm = ref(false)
 const performingChannelAction = ref(false)
 const channelActionError = ref('')
 const selectedDraftUser = ref<string | null>(null)
 
-const visibleMessages = computed(() => channelMessages.value.slice(-visibleMessageCount.value))
-const hasMoreMessages = computed(() => visibleMessageCount.value < channelMessages.value.length)
 const typingMessages = computed(() =>
   currentMessages.value.filter((message) => message.fromUser !== currentUser),
 )
@@ -195,28 +212,54 @@ function scrollToBottom() {
   const element = messageScroll.value
   if (!element) return
 
-  element.scrollTo({ top: element.scrollHeight, behavior: 'smooth' })
+  element.scrollTo({ top: element.scrollHeight, behavior: 'instant' })
 }
 
-function loadOlderMessages(_index: number, done: () => void) {
-  visibleMessageCount.value = Math.min(
-    visibleMessageCount.value + pageSize,
-    channelMessages.value.length,
+const loadOlderMessages: NonNullable<QInfiniteScroll['$props']['onLoad']> = async (
+  _index,
+  done,
+) => {
+  const channelId = activeChannel.value?.id
+  const history = activeChannel.value?.history
+  const version = history?.version
+  const scrollInstance = infiniteScroll.value
+  const success = await loadOlderChannelMessages()
+  // An unmounted scroll component must not move the newly opened channel.
+  if (
+    scrollInstance !== infiniteScroll.value ||
+    channelId !== activeChannel.value?.id ||
+    history?.version !== version
   )
-  done()
+    return
+  // Quasar reverse mode preserves the reading position when done() is called.
+  done(!success || !hasOlderMessages.value)
+}
+
+async function retryHistory() {
+  if (historyLoading.value || historyLoadingOlder.value) return
+  if (historyLoaded.value && activeChannel.value) {
+    activeChannel.value.history.error = ''
+    await nextTick()
+    infiniteScroll.value?.resume()
+    infiniteScroll.value?.trigger()
+  } else if (activeChannel.value) await loadChannelHistory(activeChannel.value.id)
 }
 
 watch(activeChannelName, () => {
-  visibleMessageCount.value = pageSize
   isNearBottom.value = true
   selectedDraftUser.value = null
   void nextTick(scrollToBottom)
 })
 
 watch(
-  () => channelMessages.value[channelMessages.value.length - 1]?.kedy,
+  () => channelMessages.value.at(-1)?.id ?? channelMessages.value.at(-1)?.kedy,
   (latestMessage, previousMessage) => {
-    if (latestMessage && latestMessage !== previousMessage && isNearBottom.value) {
+    if (
+      latestMessage &&
+      latestMessage !== previousMessage &&
+      isNearBottom.value &&
+      !historyLoadingOlder.value
+    ) {
       void nextTick(scrollToBottom)
     }
   },
@@ -264,6 +307,11 @@ function statusLabel(nickname: string) {
   border-radius: 12px;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+.received-message .user-message {
+  background: #293e3c;
+  color: #e3eeeb;
 }
 
 .chat-page {

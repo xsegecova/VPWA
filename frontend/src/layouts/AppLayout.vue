@@ -238,12 +238,13 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, ref, watch, onMounted, onUnmounted } from 'vue'
 import { useChat } from '@/composables/useChat'
 import { userStatuses } from '@/composables/tempBackend'
 import { joinChannel } from '@/services/channels'
 import ChannelDrawer from '@/components/ChannelDrawer.vue'
 import ChatCommandInput from '@/components/ChatCommandInput.vue'
+import { socket } from '@/services/socket'
 
 const {
   invites,
@@ -269,7 +270,61 @@ const {
   mentionedChannels,
   messageMentionsUser,
   logout: logoutFromChat,
+  activeChannel,
+  receiveMessage,
+  loadChannelHistory,
 } = useChat()
+
+function handleSocketError(error: Error) {
+  commandError.value = error.message
+}
+
+onMounted(() => {
+  socket.on('message:created', receiveMessage)
+  socket.on('connect_error', handleSocketError)
+  socket.on('connect', joinActiveChannel)
+  socket.connect()
+})
+
+onUnmounted(() => {
+  socket.off('message:created', receiveMessage)
+  socket.off('connect_error', handleSocketError)
+  socket.off('connect', joinActiveChannel)
+  socket.disconnect()
+})
+
+watch(
+  () => activeChannel.value?.id,
+  () => joinActiveChannel(),
+)
+
+function joinActiveChannel() {
+  const channelId = activeChannel.value?.id
+
+  if (!socket.connected || !channelId) return
+
+  socket
+    .timeout(5000)
+    .emit(
+      'channel:join',
+      channelId,
+      (error: Error | null, result?: { ok: boolean; error?: string }) => {
+        if (activeChannel.value?.id !== channelId) return
+
+        if (error) {
+          commandError.value = 'Server neodpovedal na pripojenie ku kanálu.'
+          return
+        }
+
+        if (!result?.ok) {
+          commandError.value = result?.error || 'Pripojenie ku kanálu zlyhalo.'
+          return
+        }
+        void loadChannelHistory(channelId)
+      },
+    )
+}
+
 const currentUser = sessionStorage.getItem('serpent-current-user') ?? 'Unknown user'
 const showCreateChannel = ref(false)
 const creatingChannel = ref(false)

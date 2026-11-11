@@ -26,6 +26,8 @@ export default class ChannelsController {
     return response.ok({
       channels: channels.map((channel) => ({
         ...channel.serialize(),
+        joinedAt: memberships.find((membership) => membership.channel_id === channel.id)?.joined_at,
+        membershipId: memberships.find((membership) => membership.channel_id === channel.id)?.id,
         people: members
           .filter((member) => member.channel_id === channel.id)
           .map((member) => member.nickname),

@@ -1,5 +1,5 @@
 import { computed, ref, type ComputedRef, type Ref } from 'vue'
-import {  getCurNickname, type Channel } from './tempBackend'
+import { getCurNickname, type Channel } from './tempBackend'
 import { joinChannel } from '@/services/channels'
 
 type Command = {
@@ -28,7 +28,7 @@ type ChannelActions = {
   requireOnlineUser: (message: string) => string | null
   setCurrentMessage: (text: string) => void
   cancelActiveChannel: () => Promise<boolean>
-  saveMessage: (channel: string, text: string) => unknown
+  saveMessage: (channel: string, text: string) => Promise<void>
   kickUserFromChannel: (user: string, channel: string) => unknown
   leaveChannel: (channel: string) => Promise<void>
   showChannelInfo: Ref<boolean>
@@ -85,7 +85,6 @@ export function useTerminal(channel: ChannelActions) {
         text.value = ''
         channel.setCurrentMessage('')
       } catch (error) {
-        console.error('Could not invite user', error)
         commandError.value = error instanceof Error ? error.message : 'Could not send invitation'
       }
       return
@@ -104,7 +103,6 @@ export function useTerminal(channel: ChannelActions) {
         text.value = ''
         channel.setCurrentMessage('')
       } catch (error) {
-        console.error('Could not kick user', error)
         commandError.value = error instanceof Error ? error.message : 'Could not remove user'
       }
       return
@@ -121,7 +119,6 @@ export function useTerminal(channel: ChannelActions) {
         text.value = ''
         channel.setCurrentMessage('')
       } catch (error) {
-        console.error('Could not leave channel', error)
         commandError.value = error instanceof Error ? error.message : 'Could not leave channel'
       }
       return
@@ -144,7 +141,6 @@ export function useTerminal(channel: ChannelActions) {
         text.value = ''
         channel.setCurrentMessage('')
       } catch (error) {
-        console.error('Could not join channel', error)
         commandError.value = error instanceof Error ? error.message : 'Could not join channel'
       }
       return
@@ -179,12 +175,11 @@ export function useTerminal(channel: ChannelActions) {
     if (!channel.requireOnlineUser('You must be online to send messages')) return
 
     try {
-      channel.saveMessage(channelName, messageText)
+      await channel.saveMessage(channelName, messageText)
       channel.loadMessages()
       text.value = ''
       channel.setCurrentMessage('')
     } catch (error) {
-      console.error('Could not send message', error)
       commandError.value = error instanceof Error ? error.message : 'Could not send message'
     }
   }

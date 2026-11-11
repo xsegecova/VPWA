@@ -6,8 +6,8 @@
 export const controllers = {
   AccessTokens: () => import('#controllers/access_tokens_controller'),
   Channels: () => import('#controllers/channels_controller'),
-  NewAccount: () => import('#controllers/new_account_controller'),
-  Profile: () => import('#controllers/profile_controller'),
   Invites: () => import('#controllers/invites_controller'),
   Messages: () => import('#controllers/messages_controller'),
+  NewAccount: () => import('#controllers/new_account_controller'),
+  Profile: () => import('#controllers/profile_controller'),
 }

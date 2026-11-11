@@ -10,6 +10,9 @@ export type ApiChannel = {
 export type ApiChannelDetails = ApiChannel & {
   owner: { id: number; nickname: string }
   people: string[]
+  joinedAt: string
+  membershipId: number
+  lastMessageAt: string | null
 }
 
 export async function fetchChannels(): Promise<ApiChannelDetails[]> {

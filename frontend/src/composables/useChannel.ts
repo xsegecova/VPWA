@@ -7,7 +7,6 @@ import {
   getUser,
   kickUserFromChannel,
   getCurNickname,
-  sendMessage as saveMessage,
   userStatuses,
   type Channel,
   type UserStatus,
@@ -22,11 +21,27 @@ import {
   rejectInvite as rejectInviteFromApi,
   type ApiInvite,
 } from '@/services/invites'
+import { sendChannelMessage, fetchMessageHistory, type ApiMessage } from '@/services/messages'
 
 export type MessageMentionMatcher = (text: string, nickname: string) => boolean
 
 type ChannelState = ReturnType<typeof createChannelState>
-type ServerChannel = Channel & { id: number }
+type MessageHistory = {
+  loaded: boolean
+  loading: boolean
+  loadingOlder: boolean
+  hasMore: boolean
+  beforeId: number | null
+  error: string
+  version: number
+}
+type ServerChannel = Channel & {
+  id: number
+  joinedAt: string
+  membershipId: number
+  lastMessageAt: string | null
+  history: MessageHistory
+}
 let sharedChannelState: ChannelState | null = null
 
 export function getCurrentUser() {
@@ -34,9 +49,36 @@ export function getCurrentUser() {
   return nickname ? getUser(nickname) : null
 }
 
-function getLatestMessageTime(channel: Channel): number {
+function getLatestMessageTime(channel: ServerChannel): number {
   const latestMessage = channel.messages[channel.messages.length - 1]
-  return latestMessage ? Date.parse(latestMessage.kedy) : 0
+  return Math.max(
+    Date.parse(channel.joinedAt) || 0,
+    Date.parse(channel.lastMessageAt ?? '') || 0,
+    latestMessage ? Date.parse(latestMessage.kedy) || 0 : 0,
+  )
+}
+
+function toChatMessage(message: ApiMessage): Channel['messages'][number] {
+  return {
+    id: message.id,
+    fromUser: message.nickname,
+    text: message.text,
+    kedy: message.createdAt,
+    status: message.sendState,
+    readBy: [message.nickname],
+  }
+}
+
+function createMessageHistory(): MessageHistory {
+  return {
+    loaded: false,
+    loading: false,
+    loadingOlder: false,
+    hasMore: false,
+    beforeId: null,
+    error: '',
+    version: 0,
+  }
 }
 
 export function useChannel() {
@@ -73,6 +115,93 @@ function createChannelState() {
     }
   }
 
+  function receiveMessage(message: ApiMessage) {
+    if (!hasAccessToken() || loadedToken !== sessionStorage.getItem(TOKEN_KEY)) return
+
+    const channel = channels.value.find((item) => item.id === message.channelId)
+
+    if (!channel) return
+    if (channel.messages.some((item) => item.id === message.id)) return
+
+    channel.messages.push(toChatMessage(message))
+
+    if (activeChannelName.value === channel.name) {
+      loadMessages()
+    }
+  }
+
+  async function loadChannelHistory(channelId: number) {
+    const token = sessionStorage.getItem(TOKEN_KEY)
+    const initialChannel = channels.value.find((item) => item.id === channelId)
+    if (!token || !initialChannel) return
+    const state = initialChannel.history
+    const version = ++state.version
+    state.loaded = false
+    state.loading = true
+    state.loadingOlder = false
+    state.error = ''
+    try {
+      const page = await fetchMessageHistory(channelId)
+      if (token !== sessionStorage.getItem(TOKEN_KEY) || token !== loadedToken) return
+      const channel = channels.value.find((item) => item.id === channelId)
+      if (!channel || channel.history !== state || state.version !== version) return
+      // On reconnect start with a contiguous latest page; keep newer live events.
+      const newestId = page.messages.at(-1)?.id ?? 0
+      const merged = new Map(page.messages.map((message) => [message.id, toChatMessage(message)]))
+      for (const message of channel.messages) {
+        if (message.id !== undefined && (merged.has(message.id) || message.id > newestId)) {
+          merged.set(message.id, message)
+        }
+      }
+      channel.messages = [...merged.values()].sort((a, b) => a.id! - b.id!)
+      state.loaded = true
+      state.hasMore = page.hasMore
+      state.beforeId = page.nextBeforeId
+      if (activeChannelName.value === channel.name) loadMessages()
+    } catch (error) {
+      if (token === sessionStorage.getItem(TOKEN_KEY) && state.version === version) {
+        state.error = error instanceof Error ? error.message : 'Could not load messages'
+      }
+    } finally {
+      if (state.version === version) state.loading = false
+    }
+  }
+
+  async function loadOlderChannelMessages(): Promise<boolean> {
+    const channel = activeChannel.value
+    const token = sessionStorage.getItem(TOKEN_KEY)
+    if (!channel || !token) return false
+    const state = channel.history
+    if (state.loading || state.loadingOlder || !state.loaded || !state.hasMore || !state.beforeId) {
+      return false
+    }
+    const version = state.version
+    state.loadingOlder = true
+    state.error = ''
+    try {
+      const page = await fetchMessageHistory(channel.id, state.beforeId)
+      if (token !== sessionStorage.getItem(TOKEN_KEY) || token !== loadedToken) return false
+      const current = channels.value.find((item) => item.id === channel.id)
+      if (!current || current.history !== state || state.version !== version) return false
+      const merged = new Map(page.messages.map((message) => [message.id, toChatMessage(message)]))
+      for (const message of current.messages) {
+        if (message.id !== undefined) merged.set(message.id, message)
+      }
+      current.messages = [...merged.values()].sort((a, b) => a.id! - b.id!)
+      state.hasMore = page.hasMore
+      state.beforeId = page.nextBeforeId
+      if (activeChannelName.value === current.name) loadMessages()
+      return true
+    } catch (error) {
+      if (token === sessionStorage.getItem(TOKEN_KEY) && state.version === version) {
+        state.error = error instanceof Error ? error.message : 'Could not load older messages'
+      }
+      return false
+    } finally {
+      if (state.version === version) state.loadingOlder = false
+    }
+  }
+
   function startSync() {
     if (++syncUsers !== 1) return
     void syncFromServer()
@@ -94,13 +223,20 @@ function createChannelState() {
   const activeChannel = computed(
     () => channels.value.find((channel) => channel.name === activeChannelName.value) ?? null,
   )
+  const historyLoaded = computed(() => activeChannel.value?.history.loaded ?? false)
+  const historyLoading = computed(() => activeChannel.value?.history.loading ?? false)
+  const historyLoadingOlder = computed(() => activeChannel.value?.history.loadingOlder ?? false)
+  const hasOlderMessages = computed(() => activeChannel.value?.history.hasMore ?? false)
+  const historyError = computed(() => activeChannel.value?.history.error ?? '')
   const isChannelAdmin = computed(() => {
     const currentNickname = getCurNickname()
     return !!currentNickname && activeChannel.value?.owner === currentNickname
   })
   const sortedChannels = computed(() =>
     [...channels.value].sort(
-      (first, second) => getLatestMessageTime(second) - getLatestMessageTime(first),
+      (first, second) =>
+        getLatestMessageTime(second) - getLatestMessageTime(first) ||
+        second.membershipId - first.membershipId,
     ),
   )
 
@@ -153,8 +289,7 @@ function createChannelState() {
   }
 
   function loadMessages() {
-    // Messages will be loaded from their own API endpoint in the next step.
-    // A server channel must never fall back to the local prototype history.
+    // Socket history and live events both populate the channel's message cache.
     if (hasAccessToken()) {
       messages.value = activeChannel.value?.messages ?? []
       return
@@ -188,12 +323,18 @@ function createChannelState() {
       if (token !== sessionStorage.getItem(TOKEN_KEY) || version !== refreshVersion) return false
       channels.value = serverChannels.map((channel) => ({
         id: channel.id,
+        joinedAt: channel.joinedAt,
+        membershipId: channel.membershipId,
+        lastMessageAt: channel.lastMessageAt,
+        history:
+          channels.value.find((item) => item.id === channel.id)?.history ?? createMessageHistory(),
         name: channel.name,
         isPrivate: channel.isPrivate,
         owner: channel.owner.nickname,
         people: channel.people,
-        messages: [],
-        currentMessages: [],
+        messages: channels.value.find((item) => item.id === channel.id)?.messages ?? [],
+        currentMessages:
+          channels.value.find((item) => item.id === channel.id)?.currentMessages ?? [],
       }))
       invites.value = serverInvites
     } catch (error) {
@@ -250,7 +391,7 @@ function createChannelState() {
       changeUserStatus(status)
       refresh()
     } catch (error) {
-      console.error('Could not change user status', error)
+      commandError.value = error instanceof Error ? error.message : 'Could not change user status'
     }
   }
 
@@ -261,9 +402,20 @@ function createChannelState() {
       changeNotificationPreference(Boolean(directOnly))
       refreshUserState()
     } catch (error) {
-      console.error('Could not change channel activity preference', error)
+      commandError.value =
+        error instanceof Error ? error.message : 'Could not change channel activity preference'
     }
   }
+  async function saveMessage(channelName: string, messageText: string) {
+    const channel = channels.value.find((item) => item.name === channelName)
+
+    if (!channel) {
+      throw new Error('Najprv otvor kanál.')
+    }
+
+    await sendChannelMessage(channel.id, messageText)
+  }
+
   async function inviteUser(nickname: string): Promise<void> {
     const channel = activeChannel.value
 
@@ -382,6 +534,13 @@ function createChannelState() {
     stopSync,
     refreshChannels,
     loadMessages,
+    loadChannelHistory,
+    loadOlderChannelMessages,
+    historyLoaded,
+    historyLoading,
+    historyLoadingOlder,
+    hasOlderMessages,
+    historyError,
     requireOnlineUser,
     setCurrentMessage,
     setUserStatus,
@@ -395,5 +554,6 @@ function createChannelState() {
     leaveChannel,
     saveMessage,
     inviteUser,
+    receiveMessage,
   }
 }

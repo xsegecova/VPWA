@@ -38,7 +38,6 @@ function truncateMessage(text: string) {
 
 async function requestDesktopNotifications() {
   if (typeof Notification === 'undefined') {
-    console.error('Desktop notifications are not supported by this browser')
     return false
   }
 
@@ -47,8 +46,7 @@ async function requestDesktopNotifications() {
 
   try {
     return (await Notification.requestPermission()) === 'granted'
-  } catch (error) {
-    console.error('Could not request desktop notification permission', error)
+  } catch {
     return false
   }
 }

@@ -21,6 +21,7 @@ export type User = {
 }
 
 export type Message = {
+  id?: number
   kedy: string
   fromUser: string
   text: string
@@ -67,8 +68,7 @@ function load<T>(key: string): T[] {
   try {
     const data: unknown = JSON.parse(saved)
     return Array.isArray(data) ? (data as T[]) : []
-  } catch (error) {
-    console.error(`Could not read data from ${key}`, error)
+  } catch {
     return []
   }
 }
@@ -188,8 +188,7 @@ export function getChannels(): Channel[] {
         readBy: message.readBy ?? [],
       })),
     }))
-  } catch (error) {
-    console.error('Could not read channels from temporary backend', error)
+  } catch {
     return []
   }
 }
