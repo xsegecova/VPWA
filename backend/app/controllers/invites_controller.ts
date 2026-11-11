@@ -97,27 +97,27 @@ export default class InvitesController {
   }
 
   async store({ auth, params, request, response }: HttpContext) {
-    const sender = auth.getUserOrFail()
-    const { nickname } = await request.validateUsing(createInviteValidator)
-    const channelId = Number(params.id)
+    const sender = auth.getUserOrFail() // creates an invitation
+    const { nickname } = await request.validateUsing(createInviteValidator) // idenity of user who sends the invit.
+    const channelId = Number(params.id) // picks the channel ID
 
     if (!Number.isSafeInteger(channelId) || channelId <= 0) {
       return response.badRequest({ message: 'Invalid channel ID.' })
     }
 
     const result = await db.transaction(async (trx) => {
-      const channel = await trx.from('channels').where('id', channelId).forUpdate().first()
+      const channel = await trx.from('channels').where('id', channelId).forUpdate().first() // waits till the transaction is done
 
       if (!channel) {
         return { status: 404, error: 'Channel does not exist.' }
       }
 
-      const membership = await trx
+      const membership = await trx //verfies sender membership in the channel
         .from('channel_members')
         .where({ channel_id: channelId, user_id: sender.id })
         .first()
 
-      const senderBan = await trx
+      const senderBan = await trx //verifies is user has a ban in the channel
         .from('channel_bans')
         .where({ channel_id: channelId, user_id: sender.id })
         .first()
@@ -128,13 +128,13 @@ export default class InvitesController {
         return { status: 403, error: 'You cannot invite users to this channel.' }
       }
 
-      const receiver = await trx.from('users').where('nickname', nickname).first()
+      const receiver = await trx.from('users').where('nickname', nickname).first() //finds user by nickname
 
       if (!receiver) {
         return { status: 404, error: 'User does not exist.' }
       }
 
-      const alreadyMember = await trx
+      const alreadyMember = await trx //verifies whether the user is alrdy member of the channel
         .from('channel_members')
         .where({ channel_id: channelId, user_id: receiver.id })
         .first()
@@ -143,7 +143,7 @@ export default class InvitesController {
         return { status: 409, error: 'User is already a member.' }
       }
 
-      const receiverBan = await trx
+      const receiverBan = await trx // verifies whether the user is banned from this channel
         .from('channel_bans')
         .where({ channel_id: channelId, user_id: receiver.id })
         .first()
@@ -153,7 +153,7 @@ export default class InvitesController {
       }
 
       if (isOwner) {
-        await trx
+        await trx //only owener can remove ban and kicks of the reported user
           .from('channel_bans')
           .where({ channel_id: channelId, user_id: receiver.id })
           .delete()
@@ -172,7 +172,7 @@ export default class InvitesController {
           receiver_id: receiver.id,
           channel_id: channelId,
         })
-        .onConflict(['channel_id', 'receiver_id'])
+        .onConflict(['channel_id', 'receiver_id']) //if the inv. alrdy exits dont create new
         .ignore()
 
       return { status: 204 }

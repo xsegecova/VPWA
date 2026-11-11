@@ -10,6 +10,7 @@ import {
 } from './tempBackend'
 import { useChannel } from './useChannel'
 import { useTerminal } from './useTerminal'
+import { messageMentionsUser } from '@/utils/mentions'
 
 const knownMessageKeys = new Set<string>()
 let notificationTrackerInitialized = false
@@ -24,11 +25,6 @@ function rememberMessages(channels: Channel[]) {
       knownMessageKeys.add(messageKey(channel.name, message))
     }
   }
-}
-
-function messageMentionsUser(text: string, nickname: string) {
-  const escapedNickname = nickname.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  return new RegExp(`(^|\\s)@${escapedNickname}(?=\\s|$|[.,!?])`, 'i').test(text)
 }
 
 function truncateMessage(text: string) {
@@ -53,7 +49,7 @@ async function requestDesktopNotifications() {
 
 export function useChat() {
   const $q = useQuasar()
-  const channel = useChannel()
+  const channel = useChannel() //gets channels so we can work with them
   const currentMessages = computed(() => channel.activeChannel.value?.currentMessages ?? [])
   const terminal = useTerminal({
     activeChannelName: channel.activeChannelName,
@@ -72,7 +68,7 @@ export function useChat() {
     inviteUser: channel.inviteUser,
   })
 
-  watch(
+  watch( //reacts to the change of channel name
     channel.activeChannelName,
     () => {
       channel.showChannelInfo.value = false

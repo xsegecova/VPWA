@@ -117,7 +117,7 @@
 <script setup lang="ts">
 import type { Channel } from '@/composables/tempBackend'
 import type { ApiInvite } from '@/services/invites'
-import type { MessageMentionMatcher } from '@/composables/useChat'
+import type { MessageMentionMatcher } from '@/composables/useChannel'
 
 const props = defineProps<{
   invites: ApiInvite[]
@@ -251,9 +251,9 @@ function channelClasses(channel: Channel) {
 }
 
 .mention-channel {
-  background: #5b4a20 !important;
-  color: #fff3c4 !important;
-  border-left: 4px solid #d1a45d;
+  background: #293e22 !important;
+  color: #deffc5 !important;
+  border-left: 4px solid #b4ff73;
 }
 
 .active-channel.mention-channel {
@@ -262,6 +262,6 @@ function channelClasses(channel: Channel) {
 }
 
 .mention-preview {
-  color: #d1a45d !important;
+  color: #b4ff73 !important;
 }
 </style>

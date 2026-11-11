@@ -293,34 +293,34 @@ onUnmounted(() => {
   socket.disconnect()
 })
 
-watch(
+watch( //react to the change of channel ID
   () => activeChannel.value?.id,
   () => joinActiveChannel(),
 )
 
 function joinActiveChannel() {
-  const channelId = activeChannel.value?.id
+  const channelId = activeChannel.value?.id // ID of opened channel
 
   if (!socket.connected || !channelId) return
 
   socket
     .timeout(5000)
-    .emit(
-      'channel:join',
-      channelId,
+    .emit( // sends the event to backend
+      'channel:join', // event name
+      channelId, // info that we send
       (error: Error | null, result?: { ok: boolean; error?: string }) => {
         if (activeChannel.value?.id !== channelId) return
 
         if (error) {
-          commandError.value = 'Server neodpovedal na pripojenie ku kanálu.'
+          commandError.value = 'Server did not respond'
           return
         }
 
         if (!result?.ok) {
-          commandError.value = result?.error || 'Pripojenie ku kanálu zlyhalo.'
+          commandError.value = result?.error || 'Connection to channel failed'
           return
         }
-        void loadChannelHistory(channelId)
+        void loadChannelHistory(channelId) // load channel history
       },
     )
 }

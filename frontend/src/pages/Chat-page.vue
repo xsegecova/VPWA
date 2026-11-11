@@ -110,18 +110,13 @@
         :disable="!!historyError"
         @load="loadOlderMessages"
       >
-        <div
+         #msg component
+        <MessageBubble
           v-for="message in channelMessages"
           :key="message.id ?? message.kedy"
-          class="message-wrapper"
-          :class="{
-            'received-message': message.fromUser !== currentUser,
-            'mentioned-message': messageMentionsUser(message.text, currentUser),
-          }"
-        >
-          <div class="message-name">{{ message.fromUser }}</div>
-          <div class="user-message">{{ message.text }}</div>
-        </div>
+          :message="message"
+          :current-user="currentUser"
+        />
 
         <template #loading>
           <div class="row justify-center q-my-md">
@@ -158,6 +153,7 @@ import { computed, nextTick, ref, watch } from 'vue'
 import type { QInfiniteScroll } from 'quasar'
 import { useChat } from '@/composables/useChat'
 import { getUser, userStatuses } from '@/composables/tempBackend'
+import MessageBubble from '@/components/MessageBubble.vue'
 
 const {
   channelMessages,
@@ -166,7 +162,6 @@ const {
   cancelActiveChannel,
   commandError,
   isChannelAdmin,
-  messageMentionsUser,
   showChannelInfo,
   currentMessages,
   loadChannelHistory,
@@ -254,12 +249,13 @@ watch(activeChannelName, () => {
 watch(
   () => channelMessages.value.at(-1)?.id ?? channelMessages.value.at(-1)?.kedy,
   (latestMessage, previousMessage) => {
+    const isOwnMessage = channelMessages.value.at(-1)?.fromUser === currentUser
     if (
       latestMessage &&
       latestMessage !== previousMessage &&
-      isNearBottom.value &&
-      !historyLoadingOlder.value
+      (isOwnMessage || (isNearBottom.value && !historyLoadingOlder.value))
     ) {
+      isNearBottom.value = true
       void nextTick(scrollToBottom)
     }
   },
@@ -295,25 +291,6 @@ function statusLabel(nickname: string) {
 </script>
 
 <style scoped lang="scss">
-.user-message {
-  width: fit-content;
-  max-width: 75%;
-  min-width: 0;
-  margin-right: auto;
-  padding: 10px 14px;
-  box-sizing: border-box;
-  background: #304329;
-  color: #e6ebdf;
-  border-radius: 12px;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
-.received-message .user-message {
-  background: #293e3c;
-  color: #e3eeeb;
-}
-
 .chat-page {
   display: flex;
   flex-direction: column;
@@ -415,25 +392,6 @@ function statusLabel(nickname: string) {
 .message-scroll :deep(.q-infinite-scroll) {
   min-height: 100%;
   min-width: 0;
-}
-
-.message-wrapper {
-  min-width: 0;
-  margin-bottom: 12px;
-}
-
-.mentioned-message {
-  padding: 8px;
-  background: #5b4a20;
-  border-left: 4px solid #d1a45d;
-  border-radius: 6px;
-}
-
-.message-name {
-  text-align: left;
-  margin-bottom: 4px;
-  font-size: 12px;
-  font-weight: bold;
 }
 
 .channel-info-card {

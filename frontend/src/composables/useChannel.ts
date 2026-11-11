@@ -13,7 +13,11 @@ import {
 } from './tempBackend'
 import { hasAccessToken, logout as logoutFromApi } from '@/services/auth'
 import { TOKEN_KEY } from '@/services/api'
-import { fetchChannels, leaveChannel as leaveChannelFromApi } from '@/services/channels'
+import {
+  fetchChannels,
+  markChannelRead,
+  leaveChannel as leaveChannelFromApi,
+} from '@/services/channels'
 import {
   sendInvite,
   fetchInvites,
@@ -22,6 +26,7 @@ import {
   type ApiInvite,
 } from '@/services/invites'
 import { sendChannelMessage, fetchMessageHistory, type ApiMessage } from '@/services/messages'
+import { messageMentionsUser } from '@/utils/mentions'
 
 export type MessageMentionMatcher = (text: string, nickname: string) => boolean
 
@@ -41,6 +46,7 @@ type ServerChannel = Channel & {
   membershipId: number
   lastMessageAt: string | null
   history: MessageHistory
+  reading: { through: number; confirmed: number; pending: boolean }
 }
 let sharedChannelState: ChannelState | null = null
 
@@ -105,6 +111,67 @@ function createChannelState() {
   let syncTimer: ReturnType<typeof setInterval> | null = null
   let syncing = false
 
+  function applyReadMarker(channel: ServerChannel) {
+    const nickname = getCurNickname()
+    if (!nickname) return
+    for (const message of channel.messages) {
+      if (
+        message.id !== undefined &&
+        message.id <= channel.reading.through &&
+        !message.readBy.includes(nickname)
+      ) {
+        message.readBy.push(nickname)
+      }
+    }
+  }
+
+  function markActiveChannelRead() {
+    const channel = activeChannel.value
+    const token = sessionStorage.getItem(TOKEN_KEY)
+    if (
+      !channel ||
+      !token ||
+      document.visibilityState === 'hidden' ||
+      !channel.history.loaded ||
+      channel.history.loading
+    )
+      return
+    const messageId = channel.messages.at(-1)?.id
+    if (!messageId) return
+    channel.reading.through = Math.max(channel.reading.through, messageId)
+    applyReadMarker(channel)
+    void persistReadMarker(channel, token)
+  }
+
+  async function persistReadMarker(channel: ServerChannel, token: string) {
+    const reading = channel.reading
+    if (reading.pending || reading.confirmed >= reading.through) return
+    const target = reading.through
+    reading.pending = true
+    let saved = false
+    try {
+      const confirmed = await markChannelRead(channel.id, target)
+      if (token !== sessionStorage.getItem(TOKEN_KEY)) return
+      reading.confirmed = Math.max(reading.confirmed, confirmed)
+      reading.through = Math.max(reading.through, confirmed)
+      const current = channels.value.find((item) => item.id === channel.id)
+      if (current?.reading === reading) applyReadMarker(current)
+      saved = true
+    } catch {
+      // Retry on the next visible refresh; do not restore an already cleared badge.
+    } finally {
+      reading.pending = false
+      if (
+        saved &&
+        reading.through > reading.confirmed &&
+        token === sessionStorage.getItem(TOKEN_KEY)
+      ) {
+        const current = channels.value.find((item) => item.id === channel.id)
+        if (current?.reading === reading) void persistReadMarker(current, token)
+      }
+    }
+  }
+
   async function syncFromServer() {
     if (syncing || !hasAccessToken()) return
     syncing = true
@@ -124,6 +191,7 @@ function createChannelState() {
     if (channel.messages.some((item) => item.id === message.id)) return
 
     channel.messages.push(toChatMessage(message))
+    applyReadMarker(channel)
 
     if (activeChannelName.value === channel.name) {
       loadMessages()
@@ -141,12 +209,13 @@ function createChannelState() {
     state.loadingOlder = false
     state.error = ''
     try {
-      const page = await fetchMessageHistory(channelId)
+      const page = await fetchMessageHistory(channelId) // messages from server history - one page
       if (token !== sessionStorage.getItem(TOKEN_KEY) || token !== loadedToken) return
       const channel = channels.value.find((item) => item.id === channelId)
       if (!channel || channel.history !== state || state.version !== version) return
       // On reconnect start with a contiguous latest page; keep newer live events.
       const newestId = page.messages.at(-1)?.id ?? 0
+      // msg preparation
       const merged = new Map(page.messages.map((message) => [message.id, toChatMessage(message)]))
       for (const message of channel.messages) {
         if (message.id !== undefined && (merged.has(message.id) || message.id > newestId)) {
@@ -154,16 +223,21 @@ function createChannelState() {
         }
       }
       channel.messages = [...merged.values()].sort((a, b) => a.id! - b.id!)
+      applyReadMarker(channel)
       state.loaded = true
       state.hasMore = page.hasMore
       state.beforeId = page.nextBeforeId
+      // visualization of msgs
       if (activeChannelName.value === channel.name) loadMessages()
     } catch (error) {
       if (token === sessionStorage.getItem(TOKEN_KEY) && state.version === version) {
         state.error = error instanceof Error ? error.message : 'Could not load messages'
       }
     } finally {
-      if (state.version === version) state.loading = false
+      if (state.version === version) {
+        state.loading = false
+        if (activeChannel.value?.id === channelId) markActiveChannelRead()
+      }
     }
   }
 
@@ -188,6 +262,7 @@ function createChannelState() {
         if (message.id !== undefined) merged.set(message.id, message)
       }
       current.messages = [...merged.values()].sort((a, b) => a.id! - b.id!)
+      applyReadMarker(current)
       state.hasMore = page.hasMore
       state.beforeId = page.nextBeforeId
       if (activeChannelName.value === current.name) loadMessages()
@@ -223,6 +298,7 @@ function createChannelState() {
   const activeChannel = computed(
     () => channels.value.find((channel) => channel.name === activeChannelName.value) ?? null,
   )
+
   const historyLoaded = computed(() => activeChannel.value?.history.loaded ?? false)
   const historyLoading = computed(() => activeChannel.value?.history.loading ?? false)
   const historyLoadingOlder = computed(() => activeChannel.value?.history.loadingOlder ?? false)
@@ -239,11 +315,6 @@ function createChannelState() {
         second.membershipId - first.membershipId,
     ),
   )
-
-  function messageMentionsUser(messageText: string, currentNickname: string) {
-    const escapedNickname = currentNickname.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-    return new RegExp(`(^|\\s)@${escapedNickname}(?=\\s|$|[.,!?])`, 'i').test(messageText)
-  }
 
   const unreadChannels = computed(() => {
     const currentNickname = getCurNickname()
@@ -292,6 +363,7 @@ function createChannelState() {
     // Socket history and live events both populate the channel's message cache.
     if (hasAccessToken()) {
       messages.value = activeChannel.value?.messages ?? []
+      void markActiveChannelRead()
       return
     }
     const currentNickname = getCurNickname()
@@ -321,21 +393,32 @@ function createChannelState() {
       const [serverChannels, serverInvites] = await Promise.all([fetchChannels(), fetchInvites()])
       // Discard responses belonging to a session that has since logged out.
       if (token !== sessionStorage.getItem(TOKEN_KEY) || version !== refreshVersion) return false
-      channels.value = serverChannels.map((channel) => ({
-        id: channel.id,
-        joinedAt: channel.joinedAt,
-        membershipId: channel.membershipId,
-        lastMessageAt: channel.lastMessageAt,
-        history:
-          channels.value.find((item) => item.id === channel.id)?.history ?? createMessageHistory(),
-        name: channel.name,
-        isPrivate: channel.isPrivate,
-        owner: channel.owner.nickname,
-        people: channel.people,
-        messages: channels.value.find((item) => item.id === channel.id)?.messages ?? [],
-        currentMessages:
-          channels.value.find((item) => item.id === channel.id)?.currentMessages ?? [],
-      }))
+      // prepares info for frontend
+      channels.value = serverChannels.map((channel) => {
+        const cached = channels.value.find((item) => item.id === channel.id)
+        const lastReadMessageId = channel.lastReadMessageId ?? 0
+        const reading = cached?.reading ?? { through: 0, confirmed: 0, pending: false }
+        reading.confirmed = Math.max(reading.confirmed, lastReadMessageId)
+        reading.through = Math.max(reading.through, lastReadMessageId)
+        return {
+          id: channel.id,
+          joinedAt: channel.joinedAt,
+          membershipId: channel.membershipId,
+          lastMessageAt: channel.lastMessageAt,
+          reading,
+          history:
+            channels.value.find((item) => item.id === channel.id)?.history ??
+            createMessageHistory(),
+          name: channel.name,
+          isPrivate: channel.isPrivate,
+          owner: channel.owner.nickname,
+          people: channel.people,
+          messages: channels.value.find((item) => item.id === channel.id)?.messages ?? [],
+          currentMessages:
+            channels.value.find((item) => item.id === channel.id)?.currentMessages ?? [],
+        }
+      })
+      channels.value.forEach(applyReadMarker)
       invites.value = serverInvites
     } catch (error) {
       if (token !== sessionStorage.getItem(TOKEN_KEY) || version !== refreshVersion) return false
@@ -359,6 +442,7 @@ function createChannelState() {
     if (!activeChannelName.value && channels.value.length > 0) {
       activeChannelName.value = channels.value[0].name
     }
+    loadMessages()
     return true
   }
 
@@ -499,6 +583,7 @@ function createChannelState() {
     }
   }
 
+  //sets the name of active channel -- neposiela nic na server
   function openChannel(name: string) {
     activeChannelName.value = name
   }

@@ -56,7 +56,7 @@ export default class SocketProvider {
       socket.on(
         'messages:list',
         async (
-          data: { channelId: number; beforeId?: number },
+          data: { channelId: number; beforeId?: number }, // we want messages older than the current one
           reply: (result: {
             ok: boolean
             messages?: unknown[]
@@ -101,7 +101,7 @@ export default class SocketProvider {
               return reply({ ok: false, error: 'Nemáš prístup do kanála.' })
             }
 
-            const query = db
+            const query = db // picking up messages from certain channel
               .from('messages')
               .join('users', 'users.id', 'messages.user_id')
               .where('messages.channel_id', channelId)
@@ -118,7 +118,7 @@ export default class SocketProvider {
               .limit(31)
             if (beforeId !== undefined) query.where('messages.id', '<', beforeId)
             const rows = await query
-            const messages = rows.slice(0, 30).reverse()
+            const messages = rows.slice(0, 30).reverse() // kept first 30 messages form old at the top and new at bottom
 
             return reply({
               ok: true,
@@ -132,12 +132,12 @@ export default class SocketProvider {
         }
       )
       socket.on(
-        'channel:join',
+        'channel:join', // the info we sent from frontend
         async (channelId: number, reply: (result: { ok: boolean; error?: string }) => void) => {
           if (typeof reply !== 'function') return
 
           if (!Number.isSafeInteger(channelId) || channelId <= 0) {
-            return reply({ ok: false, error: 'Neplatné ID kanála.' })
+            return reply({ ok: false, error: 'Wrong channel ID' })
           }
 
           try {
@@ -161,7 +161,7 @@ export default class SocketProvider {
               return reply({ ok: false, error: 'Nemáš prístup do kanála.' })
             }
 
-            await socket.join(`channel:${channelId}`)
+            await socket.join(`channel:${channelId}`) // if checks are successful join this socket connection to channels room
 
             reply({ ok: true })
           } catch {

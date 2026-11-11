@@ -5,16 +5,26 @@ import { createChannelValidator } from '#validators/channel'
 
 export default class ChannelsController {
   async index({ auth, response }: HttpContext) {
-    const user = auth.getUserOrFail()
+    const user = auth.getUserOrFail() // gets the verified user
 
-    const memberships = await db.from('channel_members').where('user_id', user.id)
+    const memberships = await db.from('channel_members').where('user_id', user.id) // all channels user is a member of
     const channelIds = memberships.map((membership) => membership.channel_id) //map vyberie ID kanalov
+    const readMarkers = await db
+      .from('channel_members')
+      .join('messages', 'messages.channel_id', 'channel_members.channel_id')
+      .where('channel_members.user_id', user.id)
+      .whereColumn('messages.created_at', '<=', 'channel_members.last_seen_at')
+      .groupBy('channel_members.channel_id')
+      .select('channel_members.channel_id')
+      .max('messages.id as messageId')
+
     const channels = await Channel.query()
       .whereIn('id', channelIds) // whereIn nacita kanaly s tymtio ID
-      .whereNotIn('id', db.from('channel_bans').select('channel_id').where('user_id', user.id))
+      .whereNotIn('id', db.from('channel_bans').select('channel_id').where('user_id', user.id)) //filters channel where is ban
       .preload('owner', (query) => {
         query.select('id', 'nickname')
-      })
+      }) //loads the owener of the channel (done for each channel)
+
     const members = await db
       .from('channel_members')
       .join('users', 'users.id', 'channel_members.user_id')
@@ -28,12 +38,73 @@ export default class ChannelsController {
         ...channel.serialize(),
         joinedAt: memberships.find((membership) => membership.channel_id === channel.id)?.joined_at,
         membershipId: memberships.find((membership) => membership.channel_id === channel.id)?.id,
+        lastReadMessageId: Number(
+          readMarkers.find((marker) => marker.channel_id === channel.id)?.messageId ?? 0
+        ),
         people: members
-          .filter((member) => member.channel_id === channel.id)
-          .map((member) => member.nickname),
+          .filter((member) => member.channel_id === channel.id) // returns only the members of the channel
+          .map((member) => member.nickname), //picks only their nicknames
       })),
     })
   }
+  async markRead({ auth, params, request, response }: HttpContext) {
+    const user = auth.getUserOrFail()
+    const channelId = Number(params.id)
+    const messageId = request.input('messageId')
+    if (
+      !Number.isSafeInteger(channelId) ||
+      channelId <= 0 ||
+      !Number.isSafeInteger(messageId) ||
+      messageId <= 0
+    ) {
+      return response.badRequest({ message: 'Invalid channel or message ID.' })
+    }
+
+    const result = await db.transaction(async (trx) => {
+      const channel = await trx.from('channels').where('id', channelId).forUpdate().first()
+      if (!channel) return { status: 404, error: 'Channel does not exist.' }
+      const member = await trx
+        .from('channel_members')
+        .where({ channel_id: channelId, user_id: user.id })
+        .first()
+      const ban = await trx
+        .from('channel_bans')
+        .where({ channel_id: channelId, user_id: user.id })
+        .first()
+      if (!member || ban) return { status: 403, error: 'You cannot read this channel.' }
+      const message = await trx
+        .from('messages')
+        .where({ id: messageId, channel_id: channelId })
+        .first()
+      if (!message) return { status: 404, error: 'Message does not exist in this channel.' }
+
+      // Use the message's exact database timestamp, not the request time.
+      // A newer message arriving during the request must remain unread.
+      await trx
+        .from('channel_members')
+        .where('id', member.id)
+        .update({
+          last_seen_at: trx.raw(
+            'GREATEST(last_seen_at, (SELECT created_at FROM messages WHERE id = ?))',
+            [messageId]
+          ),
+        })
+      const marker = await trx
+        .from('messages')
+        .where('channel_id', channelId)
+        .where(
+          'created_at',
+          '<=',
+          trx.from('channel_members').select('last_seen_at').where('id', member.id)
+        )
+        .max('id as messageId')
+        .first()
+      return { status: 200, lastReadMessageId: Number(marker?.messageId ?? 0) }
+    })
+    if ('error' in result) return response.status(result.status).send({ message: result.error })
+    return response.ok({ lastReadMessageId: result.lastReadMessageId })
+  }
+
   async store({ auth, request, response }: HttpContext) {
     const user = auth.getUserOrFail()
     const data = await request.validateUsing(createChannelValidator)

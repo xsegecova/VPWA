@@ -9,7 +9,7 @@ export type MessagePage = {
 export function fetchMessageHistory(channelId: number, beforeId?: number): Promise<MessagePage> {
   return new Promise((resolve, reject) => {
     if (!socket.connected) {
-      reject(new Error('Spojenie so serverom nie je aktívne.'))
+      reject(new Error('Connection with server is not active'))
       return
     }
     socket
@@ -25,10 +25,10 @@ export function fetchMessageHistory(channelId: number, beforeId?: number): Promi
             typeof result.hasMore !== 'boolean' ||
             (result.nextBeforeId !== null && !Number.isSafeInteger(result.nextBeforeId))
           ) {
-            reject(new Error(result?.error || 'Históriu správ sa nepodarilo načítať.'))
+            reject(new Error(result?.error || 'Could not load channel history'))
             return
           }
-          resolve({
+          resolve({ //promise is finished and returns the object
             messages: result.messages,
             hasMore: result.hasMore,
             nextBeforeId: result.nextBeforeId as number | null,
@@ -41,7 +41,7 @@ export function fetchMessageHistory(channelId: number, beforeId?: number): Promi
 export function sendChannelMessage(channelId: number, text: string): Promise<void> {
   return new Promise((resolve, reject) => {
     if (!socket.connected) {
-      reject(new Error('Spojenie so serverom nie je aktívne.'))
+      reject(new Error('Connection with server is not active'))
       return
     }
 
@@ -52,12 +52,12 @@ export function sendChannelMessage(channelId: number, text: string): Promise<voi
         { channelId, text },
         (error: Error | null, result?: { ok: boolean; error?: string }) => {
           if (error) {
-            reject(new Error('Server nepotvrdil odoslanie správy.'))
+            reject(new Error('Server did not confirm that message was sent'))
             return
           }
 
           if (!result?.ok) {
-            reject(new Error(result?.error || 'Odoslanie správy zlyhalo.'))
+            reject(new Error(result?.error || 'Could not send message'))
             return
           }
 

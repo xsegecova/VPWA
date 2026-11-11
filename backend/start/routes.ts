@@ -26,15 +26,16 @@ router
 
     router
       .group(() => {
-        router.get('channels', [ChannelsController, 'index'])
         router.post('channels', [ChannelsController, 'store'])
-        router.get('invites', [InvitesController, 'index'])
-        router.post('invites/:id/accept', [InvitesController, 'accept'])
-        router.delete('invites/:id', [InvitesController, 'destroy'])
+        router.post('channels/:id/read', [ChannelsController, 'markRead'])
         router.post('channels/:id/invites', [InvitesController, 'store'])
-        router.delete('channels/:id/membership', [ChannelsController, 'leave'])
-        router.get('profile', [controllers.Profile, 'show'])
+        router.post('invites/:id/accept', [InvitesController, 'accept'])
         router.post('logout', [controllers.AccessTokens, 'destroy'])
+        router.get('profile', [controllers.Profile, 'show'])
+        router.get('invites', [InvitesController, 'index'])
+        router.get('channels', [ChannelsController, 'index'])
+        router.delete('invites/:id', [InvitesController, 'destroy'])
+        router.delete('channels/:id/membership', [ChannelsController, 'leave'])
       })
       .prefix('account')
       .as('profile')

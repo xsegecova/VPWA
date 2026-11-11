@@ -13,12 +13,24 @@ export type ApiChannelDetails = ApiChannel & {
   joinedAt: string
   membershipId: number
   lastMessageAt: string | null
+  lastReadMessageId: number
 }
 
+export async function markChannelRead(channelId: number, messageId: number): Promise<number> {
+  const response = await apiRequest<{ lastReadMessageId: number }>(
+    `/account/channels/${channelId}/read`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ messageId }),
+    },
+  )
+  return response.lastReadMessageId
+}
+// function which fetches all  channels from backend
 export async function fetchChannels(): Promise<ApiChannelDetails[]> {
   const response = await apiRequest<{ channels: ApiChannelDetails[] }>('/account/channels')
 
-  return response.channels
+  return response.channels //returns channels (array)
 }
 
 export async function joinChannel(name: string, isPrivate: boolean): Promise<ApiChannel> {

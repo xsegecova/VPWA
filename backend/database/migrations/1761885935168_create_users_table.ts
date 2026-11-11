@@ -14,7 +14,7 @@ export default class extends BaseSchema {
       table.string('avatar').nullable()
       // 0 = offline, 1 = online, 2 = do not disturb.
       table.smallint('status').notNullable().defaultTo(0).checkBetween([0, 2])
-      table.boolean('notifications_direct_only').notNullable().defaultTo(false)
+      table.boolean('notifications_direct_only').notNullable().defaultTo(false) //if user wants to have notifications
       table.timestamp('created_at', { useTz: true }).notNullable().defaultTo(this.now())
       table.timestamp('updated_at', { useTz: true }).nullable()
     })

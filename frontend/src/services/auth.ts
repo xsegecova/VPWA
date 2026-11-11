@@ -32,30 +32,34 @@ export function clearSession() {
   sessionStorage.removeItem('serpent-current-user')
 }
 
+// chech whether a toke is stored
 export function hasAccessToken() {
   return Boolean(sessionStorage.getItem(TOKEN_KEY))
 }
 
 function saveUser(user: AuthUser) {
   sessionStorage.setItem(USER_KEY, JSON.stringify(user))
-  // The existing chat UI uses the nickname while its API integration is pending.
+  //the nickname UI uses is store separatly
   sessionStorage.setItem('serpent-current-user', user.nickname)
 }
 
+//stores token, user data to sessionStorage -- returns user
 function saveSession(result: AuthResult) {
   sessionStorage.setItem(TOKEN_KEY, result.token)
   saveUser(result.user)
   return result.user
 }
 
+//data containes information from registration and save it after success
 export async function register(data: Registration) {
   const response = await apiRequest<Envelope<AuthResult>>('/auth/signup', {
     method: 'POST',
     body: JSON.stringify(data),
-  })
+  }) //waits till backend replies
   return saveSession(response.data)
 }
 
+// frontend send the email and password to its post reqeust
 export async function login(email: string, password: string) {
   const response = await apiRequest<Envelope<AuthResult>>('/auth/login', {
     method: 'POST',
