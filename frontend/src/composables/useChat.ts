@@ -1,36 +1,6 @@
 import { computed, onMounted, onUnmounted, watch } from 'vue'
-import { useQuasar } from 'quasar'
-import {
-  backendChangeEvent,
-  getChannelsForUser,
-  getCurNickname,
-  getUser,
-  userStatuses,
-  type Channel,
-} from './tempBackend'
 import { useChannel } from './useChannel'
 import { useTerminal } from './useTerminal'
-import { messageMentionsUser } from '@/utils/mentions'
-
-const knownMessageKeys = new Set<string>()
-let notificationTrackerInitialized = false
-
-function messageKey(channelName: string, message: Channel['messages'][number]) {
-  return `${channelName}:${message.kedy}:${message.fromUser}`
-}
-
-function rememberMessages(channels: Channel[]) {
-  for (const channel of channels) {
-    for (const message of channel.messages) {
-      knownMessageKeys.add(messageKey(channel.name, message))
-    }
-  }
-}
-
-function truncateMessage(text: string) {
-  const normalized = text.replace(/\s+/g, ' ').trim()
-  return normalized.length > 80 ? `${normalized.slice(0, 77)}...` : normalized
-}
 
 async function requestDesktopNotifications() {
   if (typeof Notification === 'undefined') {
@@ -48,7 +18,6 @@ async function requestDesktopNotifications() {
 }
 
 export function useChat() {
-  const $q = useQuasar()
   const channel = useChannel() //gets channels so we can work with them
   const currentMessages = computed(() => channel.activeChannel.value?.currentMessages ?? [])
   const terminal = useTerminal({
@@ -79,61 +48,8 @@ export function useChat() {
     { immediate: true },
   )
 
-  const refreshFromEvent = () => {
-    const currentUser = getCurNickname()
-    const latestChannels = currentUser ? getChannelsForUser() : []
-    const currentStatus = currentUser ? getUser(currentUser)?.status : userStatuses.offline
-
-    if (currentStatus === userStatuses.offline) {
-      rememberMessages(latestChannels)
-      return
-    }
-
-    if (currentStatus === userStatuses.dnd) {
-      channel.refresh()
-      rememberMessages(latestChannels)
-      return
-    }
-
-    if (!notificationTrackerInitialized) {
-      rememberMessages(latestChannels)
-      notificationTrackerInitialized = true
-    } else if (currentUser && currentStatus === userStatuses.online && !$q.appVisible) {
-      for (const latestChannel of latestChannels) {
-        for (const message of latestChannel.messages) {
-          const key = messageKey(latestChannel.name, message)
-          if (
-            knownMessageKeys.has(key) ||
-            message.fromUser === currentUser ||
-            (getUser(currentUser)?.notificationsDirectOnly &&
-              !messageMentionsUser(message.text, currentUser))
-          ) {
-            knownMessageKeys.add(key)
-            continue
-          }
-
-          showDesktopNotification(latestChannel.name, message)
-          knownMessageKeys.add(key)
-        }
-      }
-    } else {
-      rememberMessages(latestChannels)
-    }
-
-    channel.refresh()
-  }
-
-  onMounted(() => {
-    channel.startSync()
-    window.addEventListener(backendChangeEvent, refreshFromEvent)
-    window.addEventListener('storage', refreshFromEvent)
-  })
-
-  onUnmounted(() => {
-    channel.stopSync()
-    window.removeEventListener(backendChangeEvent, refreshFromEvent)
-    window.removeEventListener('storage', refreshFromEvent)
-  })
+  onMounted(() => channel.startSync())
+  onUnmounted(() => channel.stopSync())
 
   return {
     ...channel,
@@ -141,18 +57,5 @@ export function useChat() {
     channelMessages: channel.messages,
     currentMessages,
     requestDesktopNotifications,
-  }
-}
-
-function showDesktopNotification(channelName: string, message: Channel['messages'][number]) {
-  if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return
-
-  const notification = new Notification(message.fromUser, {
-    body: `[${channelName}] ${truncateMessage(message.text)}`,
-    tag: messageKey(channelName, message),
-  })
-  notification.onclick = () => {
-    window.focus()
-    notification.close()
   }
 }

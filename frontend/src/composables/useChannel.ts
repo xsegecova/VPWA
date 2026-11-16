@@ -1,17 +1,6 @@
 import { computed, ref } from 'vue'
-import {
-  changeNotificationPreference,
-  changeUserStatus,
-  getMessages,
-  updateCurrentMessage,
-  getUser,
-  kickUserFromChannel,
-  getCurNickname,
-  userStatuses,
-  type Channel,
-  type UserStatus,
-} from './tempBackend'
-import { hasAccessToken, logout as logoutFromApi } from '@/services/auth'
+import { userStatuses, type Channel, type Message, type UserStatus } from '@/types'
+import { getCurNickname, hasAccessToken, logout as logoutFromApi } from '@/services/auth'
 import { TOKEN_KEY } from '@/services/api'
 import {
   fetchChannels,
@@ -51,10 +40,9 @@ type ServerChannel = Channel & {
 }
 let sharedChannelState: ChannelState | null = null
 
-export function getCurrentUser() {
-  const nickname = getCurNickname()
-  return nickname ? getUser(nickname) : null
-}
+// TODO: user status, notification preference, /kick and typing drafts
+// are not implemented on the server yet.
+const NOT_AVAILABLE = 'This chat action is not available yet.'
 
 function getLatestMessageTime(channel: ServerChannel): number {
   const latestMessage = channel.messages[channel.messages.length - 1]
@@ -99,7 +87,7 @@ function createChannelState() {
   const channels = ref<ServerChannel[]>([])
   const invites = ref<ApiInvite[]>([])
   const pendingInviteIds = ref(new Set<number>())
-  const messages = ref<ReturnType<typeof getMessages>>([])
+  const messages = ref<Message[]>([])
   const activeChannelName = ref<string | null>(null)
   const userStatus = ref<UserStatus>(userStatuses.online)
   const notificationsDirectOnly = ref(false)
@@ -354,28 +342,10 @@ function createChannelState() {
     )
   })
 
-  function refreshUserState() {
-    const user = getCurrentUser()
-    userStatus.value = user?.status ?? userStatuses.online
-    notificationsDirectOnly.value = user?.notificationsDirectOnly ?? false
-  }
-
   function loadMessages() {
     // Socket history and live events both populate the channel's message cache.
-    if (hasAccessToken()) {
-      messages.value = activeChannel.value?.messages ?? []
-      void markActiveChannelRead()
-      return
-    }
-    const currentNickname = getCurNickname()
-    if (!activeChannelName.value || !currentNickname) {
-      messages.value = []
-      return
-    }
-
-    if (getCurrentUser()?.status === userStatuses.offline) return
-
-    messages.value = getMessages(activeChannelName.value)
+    messages.value = activeChannel.value?.messages ?? []
+    void markActiveChannelRead()
   }
 
   async function refreshChannels() {
@@ -431,8 +401,6 @@ function createChannelState() {
       return false
     }
 
-    refreshUserState()
-
     if (
       activeChannelName.value &&
       !channels.value.some((channel) => channel.name === activeChannelName.value)
@@ -450,7 +418,7 @@ function createChannelState() {
   function requireOnlineUser(message: string): string | null {
     const currentNickname = getCurNickname()
     if (!currentNickname) return null
-    if (getCurrentUser()?.status === userStatuses.offline) {
+    if (userStatus.value === userStatuses.offline) {
       commandError.value = message
       return null
     }
@@ -458,10 +426,7 @@ function createChannelState() {
   }
 
   function setCurrentMessage(text: string) {
-    if (hasAccessToken()) return
-    if (!activeChannelName.value || !getCurNickname()) return
-    updateCurrentMessage(activeChannelName.value, text)
-    refreshChannels()
+    void text
   }
 
   async function refresh() {
@@ -470,27 +435,21 @@ function createChannelState() {
   }
 
   function setUserStatus(status: UserStatus) {
-    const currentNickname = getCurNickname()
-    if (!currentNickname) return
-    try {
-      changeUserStatus(status)
-      refresh()
-    } catch (error) {
-      commandError.value = error instanceof Error ? error.message : 'Could not change user status'
-    }
+    void status
+    commandError.value = NOT_AVAILABLE
   }
 
   function setNotificationsDirectOnly(directOnly: boolean) {
-    const currentNickname = getCurNickname()
-    if (!currentNickname) return
-    try {
-      changeNotificationPreference(Boolean(directOnly))
-      refreshUserState()
-    } catch (error) {
-      commandError.value =
-        error instanceof Error ? error.message : 'Could not change channel activity preference'
-    }
+    void directOnly
+    commandError.value = NOT_AVAILABLE
   }
+
+  function kickUserFromChannel(user: string, channelName: string): never {
+    void user
+    void channelName
+    throw new Error(NOT_AVAILABLE)
+  }
+
   async function saveMessage(channelName: string, messageText: string) {
     const channel = channels.value.find((item) => item.name === channelName)
 

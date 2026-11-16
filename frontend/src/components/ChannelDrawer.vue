@@ -115,7 +115,7 @@
 </template>
 
 <script setup lang="ts">
-import type { Channel } from '@/composables/tempBackend'
+import type { Channel } from '@/types'
 import type { ApiInvite } from '@/services/invites'
 import type { MessageMentionMatcher } from '@/composables/useChannel'
 

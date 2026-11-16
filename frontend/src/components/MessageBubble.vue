@@ -13,7 +13,7 @@
 
 <script setup lang="ts">
 import { computed } from 'vue'
-import type { Message } from '@/composables/tempBackend'
+import type { Message } from '@/types'
 import { messageMentionsUser } from '@/utils/mentions'
 
 const props = defineProps<{

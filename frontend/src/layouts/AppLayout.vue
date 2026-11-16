@@ -240,7 +240,7 @@
 <script setup lang="ts">
 import { computed, ref, watch, onMounted, onUnmounted } from 'vue'
 import { useChat } from '@/composables/useChat'
-import { userStatuses } from '@/composables/tempBackend'
+import { userStatuses } from '@/types'
 import { joinChannel } from '@/services/channels'
 import ChannelDrawer from '@/components/ChannelDrawer.vue'
 import ChatCommandInput from '@/components/ChatCommandInput.vue'

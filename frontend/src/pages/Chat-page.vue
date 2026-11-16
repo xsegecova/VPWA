@@ -45,9 +45,6 @@
                 </q-avatar>
               </q-item-section>
               <q-item-section>{{ nickname }}</q-item-section>
-              <q-item-section side class="member-status">{{
-                statusLabel(nickname)
-              }}</q-item-section>
             </q-item>
           </q-list>
         </q-card-section>
@@ -151,7 +148,6 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import type { QInfiniteScroll } from 'quasar'
 import { useChat } from '@/composables/useChat'
-import { getUser, userStatuses } from '@/composables/tempBackend'
 import MessageBubble from '@/components/MessageBubble.vue'
 
 const {
@@ -279,13 +275,6 @@ async function executeChannelAction() {
   } finally {
     performingChannelAction.value = false
   }
-}
-
-function statusLabel(nickname: string) {
-  const status = getUser(nickname)?.status
-  if (status === userStatuses.dnd) return 'DND'
-  if (status === userStatuses.offline) return 'Offline'
-  return 'Online'
 }
 </script>
 
@@ -446,11 +435,6 @@ function statusLabel(nickname: string) {
   color: #d1a45d;
   font-size: 0.75rem;
   font-weight: 700;
-}
-
-.member-status {
-  color: #869680;
-  font-size: 0.75rem;
 }
 
 .channel-info-actions {

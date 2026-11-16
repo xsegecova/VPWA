@@ -32,6 +32,10 @@ export function clearSession() {
   sessionStorage.removeItem('serpent-current-user')
 }
 
+export function getCurNickname(): string | null {
+  return sessionStorage.getItem('serpent-current-user')
+}
+
 // chech whether a toke is stored
 export function hasAccessToken() {
   return Boolean(sessionStorage.getItem(TOKEN_KEY))

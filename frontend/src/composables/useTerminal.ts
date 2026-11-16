@@ -1,5 +1,6 @@
 import { computed, ref, type ComputedRef, type Ref } from 'vue'
-import { getCurNickname, type Channel } from './tempBackend'
+import type { Channel } from '@/types'
+import { getCurNickname } from '@/services/auth'
 import { joinChannel } from '@/services/channels'
 
 type Command = {
