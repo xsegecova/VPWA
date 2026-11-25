@@ -2,7 +2,7 @@ import type { HttpContext } from '@adonisjs/core/http'
 import db from '@adonisjs/lucid/services/db'
 import Channel from '#models/channel'
 import RequestException from '#exceptions/request_exception'
-import { createChannelValidator, revokeChannelMemberValidator } from '#validators/channel'
+import { createChannelValidator, channelMemberValidator } from '#validators/channel'
 import socketConnections from '#services/socket_connections'
 import {
   findMembership,
@@ -11,6 +11,9 @@ import {
   requireAccess,
   requireId,
 } from '#services/channel_access'
+
+/** How many different members must /kick a user before they are banned. */
+const KICK_VOTES_FOR_BAN = 3
 
 export default class ChannelsController {
   /**
@@ -173,7 +176,7 @@ export default class ChannelsController {
   async revoke({ auth, params, request, response }: HttpContext) {
     const user = auth.getUserOrFail()
     const channelId = requireId(params.id, 'channel')
-    const { nickname } = await request.validateUsing(revokeChannelMemberValidator)
+    const { nickname } = await request.validateUsing(channelMemberValidator)
 
     const targetId = await db.transaction(async (trx) => {
       const channel = await lockChannel(trx, channelId)
@@ -213,6 +216,88 @@ export default class ChannelsController {
 
     socketConnections.revokeChannelAccess(channelId, targetId)
     return response.noContent()
+  }
+
+  /**
+   * POST /account/channels/:id/kick   { nickname }
+   * Public channel: every /kick from a member is one vote; at 3 votes from
+   * different members the user is banned. A /kick from the owner bans at once.
+   * Private channel: only the owner can kick.
+   * A banned user cannot join again until the owner invites them (/invite).
+   */
+  async kick({ auth, params, request, response }: HttpContext) {
+    const user = auth.getUserOrFail()
+    const channelId = requireId(params.id, 'channel')
+    const { nickname } = await request.validateUsing(channelMemberValidator)
+
+    const result = await db.transaction(async (trx) => {
+      const channel = await lockChannel(trx, channelId)
+      const isOwner = channel.owner_id === user.id
+
+      await requireAccess(trx, channelId, user.id, 'You cannot kick users from this channel.')
+      if (channel.is_private && !isOwner) {
+        throw new RequestException('Only the owner can kick users from a private channel.', {
+          status: 403,
+        })
+      }
+
+      const target = await trx.from('users').where('nickname', nickname).first()
+      if (!target) throw new RequestException('User does not exist.', { status: 404 })
+      if (target.id === user.id) {
+        throw new RequestException('You cannot kick yourself. Use /cancel to leave the channel.', {
+          status: 403,
+        })
+      }
+      if (target.id === channel.owner_id) {
+        throw new RequestException('The channel owner cannot be kicked.', { status: 403 })
+      }
+      if (!(await findMembership(trx, channelId, target.id))) {
+        throw new RequestException('User is not a member of this channel.', { status: 404 })
+      }
+
+      let votes = KICK_VOTES_FOR_BAN
+      if (!isOwner) {
+        // A member who kicks the same user twice still counts as one vote.
+        await trx
+          .insertQuery()
+          .table('channel_kicks')
+          .insert({ channel_id: channelId, user_id: target.id, kicked_by: user.id })
+          .onConflict(['channel_id', 'user_id', 'kicked_by'])
+          .ignore()
+
+        const count = await trx
+          .from('channel_kicks')
+          .where({ channel_id: channelId, user_id: target.id })
+          .count('* as votes')
+          .first()
+        votes = Number(count?.votes ?? 0)
+        if (votes < KICK_VOTES_FOR_BAN) {
+          return { targetId: target.id as number, banned: false, votes }
+        }
+      }
+
+      // Ban: remove the user from the channel and cancel any invitation.
+      await trx
+        .insertQuery()
+        .table('channel_bans')
+        .insert({ channel_id: channelId, user_id: target.id, kicked_by: user.id })
+        .onConflict(['channel_id', 'user_id'])
+        .ignore()
+      await trx
+        .from('channel_members')
+        .where({ channel_id: channelId, user_id: target.id })
+        .delete()
+      await trx.from('invites').where({ channel_id: channelId, receiver_id: target.id }).delete()
+
+      return { targetId: target.id as number, banned: true, votes }
+    })
+
+    if (result.banned) socketConnections.revokeChannelAccess(channelId, result.targetId)
+    return response.ok({
+      banned: result.banned,
+      votes: result.votes,
+      votesNeeded: KICK_VOTES_FOR_BAN,
+    })
   }
 
   /**

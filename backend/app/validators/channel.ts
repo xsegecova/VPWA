@@ -5,6 +5,7 @@ export const createChannelValidator = vine.create({
   isPrivate: vine.boolean(),
 })
 
-export const revokeChannelMemberValidator = vine.create({
+/** The nickname of a channel member, used by /revoke and /kick. */
+export const channelMemberValidator = vine.create({
   nickname: vine.string().trim().minLength(1).maxLength(255),
 })

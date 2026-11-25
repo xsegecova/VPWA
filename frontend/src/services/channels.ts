@@ -46,3 +46,19 @@ export async function revokeChannelMember(channelId: number, nickname: string) {
     body: JSON.stringify({ nickname }),
   })
 }
+
+export type KickResult = {
+  /** True when the user was removed and banned from the channel. */
+  banned: boolean
+  /** Kick votes the user has in this channel so far. */
+  votes: number
+  /** Votes needed for a ban. */
+  votesNeeded: number
+}
+
+export async function kickChannelMember(channelId: number, nickname: string) {
+  return apiRequest<KickResult>(`/account/channels/${channelId}/kick`, {
+    method: 'POST',
+    body: JSON.stringify({ nickname }),
+  })
+}

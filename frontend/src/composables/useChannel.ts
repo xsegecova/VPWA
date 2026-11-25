@@ -237,6 +237,13 @@ async function revoke(nickname: string) {
   await refreshChannels()
 }
 
+/** One kick vote, or a ban when the owner kicks or the votes reach the limit. */
+async function kick(nickname: string) {
+  const result = await channelsApi.kickChannelMember(requireActiveChannel().id, nickname)
+  if (result.banned) await refreshChannels()
+  return result
+}
+
 async function answerInvite(invite: invitesApi.ApiInvite, accept: boolean) {
   if (pendingInviteIds.value.has(invite.id)) return
   pendingInviteIds.value.add(invite.id)
@@ -340,6 +347,7 @@ export function useChannel() {
     send,
     invite,
     revoke,
+    kick,
     answerInvite,
     start,
     stop,

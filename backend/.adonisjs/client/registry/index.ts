@@ -20,6 +20,24 @@ const routes = {
     tokens: [[0,"api"],[0,"v1"],[0,"auth"],[0,"login"]],
     types: placeholder as Registry['auth.access_tokens.store']['types'],
   },
+  'profile.profile.show': {
+    methods: ["GET","HEAD"],
+    pattern: '/api/v1/account/profile',
+    tokens: [[0,"api"],[0,"v1"],[0,"account"],[0,"profile"]],
+    types: placeholder as Registry['profile.profile.show']['types'],
+  },
+  'profile.access_tokens.destroy': {
+    methods: ["POST"],
+    pattern: '/api/v1/account/logout',
+    tokens: [[0,"api"],[0,"v1"],[0,"account"],[0,"logout"]],
+    types: placeholder as Registry['profile.access_tokens.destroy']['types'],
+  },
+  'profile.channels.index': {
+    methods: ["GET","HEAD"],
+    pattern: '/api/v1/account/channels',
+    tokens: [[0,"api"],[0,"v1"],[0,"account"],[0,"channels"]],
+    types: placeholder as Registry['profile.channels.index']['types'],
+  },
   'profile.channels.store': {
     methods: ["POST"],
     pattern: '/api/v1/account/channels',
@@ -38,6 +56,24 @@ const routes = {
     tokens: [[0,"api"],[0,"v1"],[0,"account"],[0,"channels"],[1,"id"],[0,"revoke"]],
     types: placeholder as Registry['profile.channels.revoke']['types'],
   },
+  'profile.channels.kick': {
+    methods: ["POST"],
+    pattern: '/api/v1/account/channels/:id/kick',
+    tokens: [[0,"api"],[0,"v1"],[0,"account"],[0,"channels"],[1,"id"],[0,"kick"]],
+    types: placeholder as Registry['profile.channels.kick']['types'],
+  },
+  'profile.channels.leave': {
+    methods: ["DELETE"],
+    pattern: '/api/v1/account/channels/:id/membership',
+    tokens: [[0,"api"],[0,"v1"],[0,"account"],[0,"channels"],[1,"id"],[0,"membership"]],
+    types: placeholder as Registry['profile.channels.leave']['types'],
+  },
+  'profile.invites.index': {
+    methods: ["GET","HEAD"],
+    pattern: '/api/v1/account/invites',
+    tokens: [[0,"api"],[0,"v1"],[0,"account"],[0,"invites"]],
+    types: placeholder as Registry['profile.invites.index']['types'],
+  },
   'profile.invites.store': {
     methods: ["POST"],
     pattern: '/api/v1/account/channels/:id/invites',
@@ -50,41 +86,11 @@ const routes = {
     tokens: [[0,"api"],[0,"v1"],[0,"account"],[0,"invites"],[1,"id"],[0,"accept"]],
     types: placeholder as Registry['profile.invites.accept']['types'],
   },
-  'profile.access_tokens.destroy': {
-    methods: ["POST"],
-    pattern: '/api/v1/account/logout',
-    tokens: [[0,"api"],[0,"v1"],[0,"account"],[0,"logout"]],
-    types: placeholder as Registry['profile.access_tokens.destroy']['types'],
-  },
-  'profile.profile.show': {
-    methods: ["GET","HEAD"],
-    pattern: '/api/v1/account/profile',
-    tokens: [[0,"api"],[0,"v1"],[0,"account"],[0,"profile"]],
-    types: placeholder as Registry['profile.profile.show']['types'],
-  },
-  'profile.invites.index': {
-    methods: ["GET","HEAD"],
-    pattern: '/api/v1/account/invites',
-    tokens: [[0,"api"],[0,"v1"],[0,"account"],[0,"invites"]],
-    types: placeholder as Registry['profile.invites.index']['types'],
-  },
-  'profile.channels.index': {
-    methods: ["GET","HEAD"],
-    pattern: '/api/v1/account/channels',
-    tokens: [[0,"api"],[0,"v1"],[0,"account"],[0,"channels"]],
-    types: placeholder as Registry['profile.channels.index']['types'],
-  },
   'profile.invites.destroy': {
     methods: ["DELETE"],
     pattern: '/api/v1/account/invites/:id',
     tokens: [[0,"api"],[0,"v1"],[0,"account"],[0,"invites"],[1,"id"]],
     types: placeholder as Registry['profile.invites.destroy']['types'],
-  },
-  'profile.channels.leave': {
-    methods: ["DELETE"],
-    pattern: '/api/v1/account/channels/:id/membership',
-    tokens: [[0,"api"],[0,"v1"],[0,"account"],[0,"channels"],[1,"id"],[0,"membership"]],
-    types: placeholder as Registry['profile.channels.leave']['types'],
   },
 } as const satisfies Record<string, AdonisEndpoint>
 

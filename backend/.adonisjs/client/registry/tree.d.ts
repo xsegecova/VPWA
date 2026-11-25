@@ -11,24 +11,25 @@ export interface ApiDefinition {
     }
   }
   profile: {
-    channels: {
-      store: typeof routes['profile.channels.store']
-      markRead: typeof routes['profile.channels.mark_read']
-      revoke: typeof routes['profile.channels.revoke']
-      index: typeof routes['profile.channels.index']
-      leave: typeof routes['profile.channels.leave']
-    }
-    invites: {
-      store: typeof routes['profile.invites.store']
-      accept: typeof routes['profile.invites.accept']
-      index: typeof routes['profile.invites.index']
-      destroy: typeof routes['profile.invites.destroy']
+    profile: {
+      show: typeof routes['profile.profile.show']
     }
     accessTokens: {
       destroy: typeof routes['profile.access_tokens.destroy']
     }
-    profile: {
-      show: typeof routes['profile.profile.show']
+    channels: {
+      index: typeof routes['profile.channels.index']
+      store: typeof routes['profile.channels.store']
+      markRead: typeof routes['profile.channels.mark_read']
+      revoke: typeof routes['profile.channels.revoke']
+      kick: typeof routes['profile.channels.kick']
+      leave: typeof routes['profile.channels.leave']
+    }
+    invites: {
+      index: typeof routes['profile.invites.index']
+      store: typeof routes['profile.invites.store']
+      accept: typeof routes['profile.invites.accept']
+      destroy: typeof routes['profile.invites.destroy']
     }
   }
 }

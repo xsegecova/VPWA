@@ -1,4 +1,5 @@
 import { computed, ref, watch } from 'vue'
+import { Notify } from 'quasar'
 import { useChannel } from './useChannel'
 
 type Command = {
@@ -30,9 +31,16 @@ export function useTerminal() {
       name: '/kick',
       syntax: '/kick {nickname}',
       args: 1,
-      run: () => {
-        // TODO: needs a server endpoint.
-        throw new Error('/kick is not available yet')
+      run: async ([nick]) => {
+        const result = await chat.kick(nick!)
+        if (result.banned) {
+          Notify.create({ type: 'positive', message: `${nick} was banned from the channel.` })
+        } else {
+          Notify.create({
+            type: 'info',
+            message: `Kick vote for ${nick}: ${result.votes} of ${result.votesNeeded}.`,
+          })
+        }
       },
     },
     { name: '/leave', syntax: '/leave', args: 0, run: () => chat.leave() },

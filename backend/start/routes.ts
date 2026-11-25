@@ -36,6 +36,7 @@ router
         router.post('channels', [ChannelsController, 'store'])
         router.post('channels/:id/read', [ChannelsController, 'markRead'])
         router.post('channels/:id/revoke', [ChannelsController, 'revoke'])
+        router.post('channels/:id/kick', [ChannelsController, 'kick'])
         router.delete('channels/:id/membership', [ChannelsController, 'leave'])
 
         router.get('invites', [InvitesController, 'index'])
