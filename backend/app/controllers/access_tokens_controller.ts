@@ -5,18 +5,27 @@ import UserTransformer from '#transformers/user_transformer'
 import socketConnections from '#services/socket_connections'
 
 export default class AccessTokensController {
+  /**
+   * POST /auth/login   { email, password }
+   * Checks the password and returns a new access token.
+   */
   async store({ request, serialize }: HttpContext) {
-    const { email, password } = await request.validateUsing(loginValidator) //validates recieved information
+    const { email, password } = await request.validateUsing(loginValidator)
 
-    const user = await User.verifyCredentials(email, password) // verifies recived password  of existing user with stored hash
-    const token = await User.accessTokens.create(user) // if verifc. successful creteas new token
-    //send back to frontend
+    // Throws 401 when the email or password is wrong.
+    const user = await User.verifyCredentials(email, password)
+    const token = await User.accessTokens.create(user)
+
     return serialize({
       user: UserTransformer.transform(user),
       token: token.value!.release(),
     })
   }
 
+  /**
+   * POST /account/logout
+   * Deletes the current token and closes the sockets opened with it.
+   */
   async destroy({ auth }: HttpContext) {
     const user = auth.getUserOrFail()
     if (user.currentAccessToken) {
@@ -24,8 +33,6 @@ export default class AccessTokensController {
       socketConnections.disconnectToken(String(user.currentAccessToken.identifier))
     }
 
-    return {
-      message: 'Logged out successfully',
-    }
+    return { message: 'Logged out successfully' }
   }
 }

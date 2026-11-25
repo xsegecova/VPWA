@@ -20,7 +20,9 @@ const notificationsDirectOnly = ref(false)
 const commandError = ref('')
 const showChannelInfo = ref(false)
 
-// Incremented whenever local state changes in a way an in-flight channel list must not undo.
+// Every refreshChannels() call takes the next number. Its answer is used only if the
+// number is still the latest, so a slow, old answer can never bring back a channel
+// the user has just left. Removing a channel also moves the number on.
 let refreshSeq = 0
 let syncTimer: ReturnType<typeof setInterval> | undefined
 
@@ -98,20 +100,41 @@ async function refreshChannels() {
   }
 }
 
-/** Loads the newest page of history, or the page before the oldest loaded message. */
-async function loadHistory(channel: Channel, older = false): Promise<boolean> {
+/** Messages without duplicates, oldest first. */
+function uniqueById(messages: ApiMessage[]) {
+  const byId = new Map(messages.map((message) => [message.id, message]))
+  return [...byId.values()].sort((a, b) => a.id - b.id)
+}
+
+/** Loads the newest page of messages (when a channel opens or after reconnecting). */
+function loadLatestMessages(channel: Channel) {
+  return loadMessagePage(channel, undefined)
+}
+
+/** Loads the page before the oldest loaded message. Resolves to false when there is none. */
+async function loadOlderMessages(channel: Channel) {
+  const { hasMore, beforeId } = channel.history
+  if (!hasMore || !beforeId) return false
+  return loadMessagePage(channel, beforeId)
+}
+
+/** Shared by the two functions above. Resolves to false when loading failed. */
+async function loadMessagePage(channel: Channel, beforeId: number | undefined) {
   const history = channel.history
   if (history.loading) return true
-  if (older && (!history.hasMore || !history.beforeId)) return false
   history.loading = true
   history.error = ''
   try {
-    const page = await fetchMessageHistory(channel.id, older ? history.beforeId! : undefined)
-    // A fresh page replaces the cache, except live messages newer than the page.
-    const newestId = page.messages.at(-1)?.id ?? 0
-    const kept = older ? channel.messages : channel.messages.filter((m) => m.id > newestId)
-    const byId = new Map([...page.messages, ...kept].map((m) => [m.id, m]))
-    channel.messages = [...byId.values()].sort((a, b) => a.id - b.id)
+    const page = await fetchMessageHistory(channel.id, beforeId)
+    if (beforeId === undefined) {
+      // The newest page replaces the cache. Only live messages that are
+      // newer than the page are kept, so no gap can appear in the history.
+      const newestId = page.messages.at(-1)?.id ?? 0
+      const liveMessages = channel.messages.filter((message) => message.id > newestId)
+      channel.messages = uniqueById([...page.messages, ...liveMessages])
+    } else {
+      channel.messages = uniqueById([...page.messages, ...channel.messages])
+    }
     history.hasMore = page.hasMore
     history.beforeId = page.nextBeforeId
     history.loaded = true
@@ -237,7 +260,7 @@ async function answerInvite(invite: invitesApi.ApiInvite, accept: boolean) {
 watch(activeChannelId, () => {
   showChannelInfo.value = false
   const channel = activeChannel.value
-  if (channel && !channel.history.loaded) void loadHistory(channel)
+  if (channel && !channel.history.loaded) void loadLatestMessages(channel)
   void markRead()
 })
 
@@ -250,7 +273,7 @@ function onVisibilityChange() {
 function onConnect() {
   // Messages may have been missed while disconnected, so every cached history is stale.
   for (const channel of channels.value) channel.history.loaded = false
-  if (activeChannel.value) void loadHistory(activeChannel.value)
+  if (activeChannel.value) void loadLatestMessages(activeChannel.value)
 }
 
 function onConnectError(error: Error) {
@@ -310,7 +333,8 @@ export function useChannel() {
     showChannelInfo,
     isUnread,
     hasMention,
-    loadHistory,
+    loadLatestMessages,
+    loadOlderMessages,
     join,
     leave,
     send,

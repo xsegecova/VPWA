@@ -1,8 +1,21 @@
 import type { HttpContext } from '@adonisjs/core/http'
 import db from '@adonisjs/lucid/services/db'
+import RequestException from '#exceptions/request_exception'
 import { createInviteValidator } from '#validators/invite'
+import {
+  findMembership,
+  isActiveMember,
+  isBanned,
+  lockChannel,
+  requireId,
+} from '#services/channel_access'
 
 export default class InvitesController {
+  /**
+   * GET /account/invites
+   * Pending invitations for the user, newest first.
+   * Channels the user already joined or is banned from are left out.
+   */
   async index({ auth, response }: HttpContext) {
     const user = auth.getUserOrFail()
 
@@ -34,152 +47,119 @@ export default class InvitesController {
 
     return response.ok({ invites })
   }
+
+  /**
+   * POST /account/channels/:id/invites   { nickname }
+   * Invites a user. Any member can invite to a public channel,
+   * only the owner to a private one.
+   */
+  async store({ auth, params, request, response }: HttpContext) {
+    const sender = auth.getUserOrFail()
+    const channelId = requireId(params.id, 'channel')
+    const { nickname } = await request.validateUsing(createInviteValidator)
+
+    await db.transaction(async (trx) => {
+      const channel = await lockChannel(trx, channelId)
+      const isOwner = channel.owner_id === sender.id
+
+      const canInvite =
+        (await isActiveMember(trx, channelId, sender.id)) && (!channel.is_private || isOwner)
+      if (!canInvite) {
+        throw new RequestException('You cannot invite users to this channel.', { status: 403 })
+      }
+
+      const receiver = await trx.from('users').where('nickname', nickname).first()
+      if (!receiver) throw new RequestException('User does not exist.', { status: 404 })
+
+      if (await findMembership(trx, channelId, receiver.id)) {
+        throw new RequestException('User is already a member.', { status: 409 })
+      }
+
+      if (isOwner) {
+        // Only the owner can let a banned user back in:
+        // the invitation lifts the ban and clears the kick votes.
+        await trx
+          .from('channel_bans')
+          .where({ channel_id: channelId, user_id: receiver.id })
+          .delete()
+        await trx
+          .from('channel_kicks')
+          .where({ channel_id: channelId, user_id: receiver.id })
+          .delete()
+      } else if (await isBanned(trx, channelId, receiver.id)) {
+        throw new RequestException('Only the owner can restore access.', { status: 403 })
+      }
+
+      // A second invitation to the same channel is ignored.
+      await trx
+        .insertQuery()
+        .table('invites')
+        .insert({ sender_id: sender.id, receiver_id: receiver.id, channel_id: channelId })
+        .onConflict(['channel_id', 'receiver_id'])
+        .ignore()
+    })
+
+    return response.noContent()
+  }
+
+  /**
+   * POST /account/invites/:id/accept
+   * Joins the channel and removes the invitation.
+   */
   async accept({ auth, params, response }: HttpContext) {
     const user = auth.getUserOrFail()
-    const inviteId = Number(params.id)
-    if (!Number.isSafeInteger(inviteId) || inviteId <= 0) {
-      return response.badRequest({ message: 'Invalid invitation ID.' })
-    }
+    const inviteId = requireId(params.id, 'invitation')
+
     const invitation = await db
       .from('invites')
       .where({ id: inviteId, receiver_id: user.id })
       .first()
-    if (!invitation) return response.notFound({ message: 'Invitation does not exist.' })
+    if (!invitation) throw new RequestException('Invitation does not exist.', { status: 404 })
 
-    const result = await db.transaction(async (trx) => {
-      // Lock in the same order as channel join/leave/invite operations.
-      const channel = await trx
-        .from('channels')
-        .where('id', invitation.channel_id)
-        .forUpdate()
-        .first()
-      if (!channel) return { status: 404, error: 'Channel does not exist.' }
-      const invite = await trx
+    const channel = await db.transaction(async (trx) => {
+      const locked = await lockChannel(trx, invitation.channel_id)
+
+      // Check again under the lock: the invitation may have been revoked meanwhile.
+      const stillInvited = await trx
         .from('invites')
         .where({ id: inviteId, receiver_id: user.id })
         .forUpdate()
         .first()
-      if (!invite) return { status: 404, error: 'Invitation does not exist.' }
-      const ban = await trx
-        .from('channel_bans')
-        .where({ channel_id: channel.id, user_id: user.id })
-        .first()
-      if (ban) return { status: 403, error: 'You are banned from this channel.' }
+      if (!stillInvited) throw new RequestException('Invitation does not exist.', { status: 404 })
+
+      if (await isBanned(trx, locked.id, user.id)) {
+        throw new RequestException('You are banned from this channel.', { status: 403 })
+      }
+
       await trx
         .insertQuery()
         .table('channel_members')
-        .insert({
-          channel_id: channel.id,
-          user_id: user.id,
-        })
+        .insert({ channel_id: locked.id, user_id: user.id })
         .onConflict(['channel_id', 'user_id'])
         .ignore()
       await trx.from('invites').where('id', inviteId).delete()
-      return { status: 200, channel: { id: channel.id, name: channel.name } }
+
+      return { id: locked.id, name: locked.name }
     })
-    if ('error' in result) return response.status(result.status).send({ message: result.error })
-    return response.ok({ channel: result.channel })
+
+    return response.ok({ channel })
   }
 
+  /**
+   * DELETE /account/invites/:id
+   * Rejects an invitation.
+   */
   async destroy({ auth, params, response }: HttpContext) {
     const user = auth.getUserOrFail()
-    const inviteId = Number(params.id)
-    if (!Number.isSafeInteger(inviteId) || inviteId <= 0) {
-      return response.badRequest({ message: 'Invalid invitation ID.' })
-    }
+    const inviteId = requireId(params.id, 'invitation')
+
     const removed = await db
       .from('invites')
       .where({ id: inviteId, receiver_id: user.id })
       .delete()
       .returning('id')
-    if (!removed.length) return response.notFound({ message: 'Invitation does not exist.' })
-    return response.noContent()
-  }
-
-  async store({ auth, params, request, response }: HttpContext) {
-    const sender = auth.getUserOrFail() // creates an invitation
-    const { nickname } = await request.validateUsing(createInviteValidator) // idenity of user who sends the invit.
-    const channelId = Number(params.id) // picks the channel ID
-
-    if (!Number.isSafeInteger(channelId) || channelId <= 0) {
-      return response.badRequest({ message: 'Invalid channel ID.' })
-    }
-
-    const result = await db.transaction(async (trx) => {
-      const channel = await trx.from('channels').where('id', channelId).forUpdate().first() // waits till the transaction is done
-
-      if (!channel) {
-        return { status: 404, error: 'Channel does not exist.' }
-      }
-
-      const membership = await trx //verfies sender membership in the channel
-        .from('channel_members')
-        .where({ channel_id: channelId, user_id: sender.id })
-        .first()
-
-      const senderBan = await trx //verifies is user has a ban in the channel
-        .from('channel_bans')
-        .where({ channel_id: channelId, user_id: sender.id })
-        .first()
-
-      const isOwner = channel.owner_id === sender.id
-
-      if (!membership || senderBan || (channel.is_private && !isOwner)) {
-        return { status: 403, error: 'You cannot invite users to this channel.' }
-      }
-
-      const receiver = await trx.from('users').where('nickname', nickname).first() //finds user by nickname
-
-      if (!receiver) {
-        return { status: 404, error: 'User does not exist.' }
-      }
-
-      const alreadyMember = await trx //verifies whether the user is alrdy member of the channel
-        .from('channel_members')
-        .where({ channel_id: channelId, user_id: receiver.id })
-        .first()
-
-      if (alreadyMember) {
-        return { status: 409, error: 'User is already a member.' }
-      }
-
-      const receiverBan = await trx // verifies whether the user is banned from this channel
-        .from('channel_bans')
-        .where({ channel_id: channelId, user_id: receiver.id })
-        .first()
-
-      if (receiverBan && !isOwner) {
-        return { status: 403, error: 'Only the owner can restore access.' }
-      }
-
-      if (isOwner) {
-        await trx //only owener can remove ban and kicks of the reported user
-          .from('channel_bans')
-          .where({ channel_id: channelId, user_id: receiver.id })
-          .delete()
-
-        await trx
-          .from('channel_kicks')
-          .where({ channel_id: channelId, user_id: receiver.id })
-          .delete()
-      }
-
-      await trx
-        .insertQuery()
-        .table('invites')
-        .insert({
-          sender_id: sender.id,
-          receiver_id: receiver.id,
-          channel_id: channelId,
-        })
-        .onConflict(['channel_id', 'receiver_id']) //if the inv. alrdy exits dont create new
-        .ignore()
-
-      return { status: 204 }
-    })
-
-    if ('error' in result) {
-      return response.status(result.status).send({ message: result.error })
+    if (removed.length === 0) {
+      throw new RequestException('Invitation does not exist.', { status: 404 })
     }
 
     return response.noContent()

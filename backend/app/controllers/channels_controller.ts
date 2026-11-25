@@ -1,15 +1,36 @@
 import type { HttpContext } from '@adonisjs/core/http'
 import db from '@adonisjs/lucid/services/db'
 import Channel from '#models/channel'
+import RequestException from '#exceptions/request_exception'
 import { createChannelValidator, revokeChannelMemberValidator } from '#validators/channel'
 import socketConnections from '#services/socket_connections'
+import {
+  findMembership,
+  isBanned,
+  lockChannel,
+  requireAccess,
+  requireId,
+} from '#services/channel_access'
 
 export default class ChannelsController {
+  /**
+   * GET /account/channels
+   * The user's channels with their owner, member nicknames and
+   * the id of the last message the user has read.
+   */
   async index({ auth, response }: HttpContext) {
-    const user = auth.getUserOrFail() // gets the verified user
+    const user = auth.getUserOrFail()
 
-    const memberships = await db.from('channel_members').where('user_id', user.id) // all channels user is a member of
-    const channelIds = memberships.map((membership) => membership.channel_id) //map vyberie ID kanalov
+    const memberships = await db.from('channel_members').where('user_id', user.id)
+    const membershipByChannel = new Map(memberships.map((row) => [row.channel_id, row]))
+
+    const channels = await Channel.query()
+      .whereIn('id', [...membershipByChannel.keys()])
+      .whereNotIn('id', db.from('channel_bans').select('channel_id').where('user_id', user.id))
+      .preload('owner', (query) => query.select('id', 'nickname'))
+    const channelIds = channels.map((channel) => channel.id)
+
+    // For each channel: the newest message sent before the user last read it.
     const readMarkers = await db
       .from('channel_members')
       .join('messages', 'messages.channel_id', 'channel_members.channel_id')
@@ -18,188 +39,157 @@ export default class ChannelsController {
       .groupBy('channel_members.channel_id')
       .select('channel_members.channel_id')
       .max('messages.id as messageId')
-
-    const channels = await Channel.query()
-      .whereIn('id', channelIds) // whereIn nacita kanaly s tymtio ID
-      .whereNotIn('id', db.from('channel_bans').select('channel_id').where('user_id', user.id)) //filters channel where is ban
-      .preload('owner', (query) => {
-        query.select('id', 'nickname')
-      }) //loads the owener of the channel (done for each channel)
+    const lastReadByChannel = new Map(
+      readMarkers.map((row) => [row.channel_id, Number(row.messageId)])
+    )
 
     const members = await db
       .from('channel_members')
       .join('users', 'users.id', 'channel_members.user_id')
-      .whereIn(
-        'channel_members.channel_id',
-        channels.map((channel) => channel.id)
-      )
+      .whereIn('channel_members.channel_id', channelIds)
       .select('channel_members.channel_id', 'users.nickname')
+
     return response.ok({
       channels: channels.map((channel) => ({
         ...channel.serialize(),
-        joinedAt: memberships.find((membership) => membership.channel_id === channel.id)?.joined_at,
-        membershipId: memberships.find((membership) => membership.channel_id === channel.id)?.id,
-        lastReadMessageId: Number(
-          readMarkers.find((marker) => marker.channel_id === channel.id)?.messageId ?? 0
-        ),
+        joinedAt: membershipByChannel.get(channel.id)?.joined_at,
+        lastReadMessageId: lastReadByChannel.get(channel.id) ?? 0,
         people: members
-          .filter((member) => member.channel_id === channel.id) // returns only the members of the channel
-          .map((member) => member.nickname), //picks only their nicknames
+          .filter((member) => member.channel_id === channel.id)
+          .map((member) => member.nickname),
       })),
     })
   }
+
+  /**
+   * POST /account/channels/:id/read   { messageId }
+   * Marks the channel as read up to that message.
+   */
   async markRead({ auth, params, request, response }: HttpContext) {
     const user = auth.getUserOrFail()
-    const channelId = Number(params.id)
-    const messageId = request.input('messageId')
-    if (
-      !Number.isSafeInteger(channelId) ||
-      channelId <= 0 ||
-      !Number.isSafeInteger(messageId) ||
-      messageId <= 0
-    ) {
-      return response.badRequest({ message: 'Invalid channel or message ID.' })
-    }
+    const channelId = requireId(params.id, 'channel')
+    const messageId = requireId(request.input('messageId'), 'message')
 
-    const result = await db.transaction(async (trx) => {
-      const channel = await trx.from('channels').where('id', channelId).forUpdate().first()
-      if (!channel) return { status: 404, error: 'Channel does not exist.' }
-      const member = await trx
-        .from('channel_members')
-        .where({ channel_id: channelId, user_id: user.id })
-        .first()
-      const ban = await trx
-        .from('channel_bans')
-        .where({ channel_id: channelId, user_id: user.id })
-        .first()
-      if (!member || ban) return { status: 403, error: 'You cannot read this channel.' }
+    const lastReadMessageId = await db.transaction(async (trx) => {
+      await lockChannel(trx, channelId)
+      const membership = await requireAccess(
+        trx,
+        channelId,
+        user.id,
+        'You cannot read this channel.'
+      )
+
       const message = await trx
         .from('messages')
         .where({ id: messageId, channel_id: channelId })
         .first()
-      if (!message) return { status: 404, error: 'Message does not exist in this channel.' }
+      if (!message) {
+        throw new RequestException('Message does not exist in this channel.', { status: 404 })
+      }
 
-      // Use the message's exact database timestamp, not the request time.
-      // A newer message arriving during the request must remain unread.
+      // Use the message's own timestamp, not the current time:
+      // a message that arrives during this request must stay unread.
       await trx
         .from('channel_members')
-        .where('id', member.id)
+        .where('id', membership.id)
         .update({
           last_seen_at: trx.raw(
             'GREATEST(last_seen_at, (SELECT created_at FROM messages WHERE id = ?))',
             [messageId]
           ),
         })
+
       const marker = await trx
         .from('messages')
         .where('channel_id', channelId)
         .where(
           'created_at',
           '<=',
-          trx.from('channel_members').select('last_seen_at').where('id', member.id)
+          trx.from('channel_members').select('last_seen_at').where('id', membership.id)
         )
         .max('id as messageId')
         .first()
-      return { status: 200, lastReadMessageId: Number(marker?.messageId ?? 0) }
+      return Number(marker?.messageId ?? 0)
     })
-    if ('error' in result) return response.status(result.status).send({ message: result.error })
-    return response.ok({ lastReadMessageId: result.lastReadMessageId })
+
+    return response.ok({ lastReadMessageId })
   }
 
+  /**
+   * POST /account/channels   { name, isPrivate }
+   * Joins the channel with this name, or creates it if the name is free.
+   */
   async store({ auth, request, response }: HttpContext) {
     const user = auth.getUserOrFail()
     const data = await request.validateUsing(createChannelValidator)
 
-    const result = await db.transaction(async (trx) => {
+    const { channel, created } = await db.transaction(async (trx) => {
+      // ON CONFLICT DO NOTHING: if the name is taken, nothing is inserted,
+      // even when two users create the same name at the same moment.
       const inserted = await trx
         .insertQuery()
         .table('channels')
-        .insert({
-          name: data.name,
-          is_private: data.isPrivate,
-          owner_id: user.id,
-        })
+        .insert({ name: data.name, is_private: data.isPrivate, owner_id: user.id })
         .onConflict('name')
         .ignore()
         .returning('id')
 
-      const channel = await Channel.query({ client: trx })
+      const existing = await Channel.query({ client: trx })
         .where('name', data.name)
         .forUpdate()
         .firstOrFail()
 
-      const ban = await trx
-        .from('channel_bans')
-        .where('channel_id', channel.id)
-        .where('user_id', user.id)
-        .first()
-
-      if (ban) {
-        return { error: 'Restricted access' }
+      if (await isBanned(trx, existing.id, user.id)) {
+        throw new RequestException('You are banned from this channel.', { status: 403 })
       }
 
-      const membership = await trx
-        .from('channel_members')
-        .where('channel_id', channel.id)
-        .where('user_id', user.id)
-        .first()
-
-      if (channel.isPrivate && channel.ownerId !== user.id && !membership) {
-        return { error: 'Need invitation' }
+      const membership = await findMembership(trx, existing.id, user.id)
+      if (existing.isPrivate && existing.ownerId !== user.id && !membership) {
+        throw new RequestException('This channel is private. You need an invitation.', {
+          status: 403,
+        })
       }
 
       await trx
         .insertQuery()
         .table('channel_members')
-        .insert({
-          channel_id: channel.id,
-          user_id: user.id,
-        })
+        .insert({ channel_id: existing.id, user_id: user.id })
         .onConflict(['channel_id', 'user_id'])
         .ignore()
 
-      await trx.from('invites').where({ channel_id: channel.id, receiver_id: user.id }).delete()
-      return { channel, created: inserted.length > 0 }
+      // The user is in now, so a pending invitation is no longer needed.
+      await trx.from('invites').where({ channel_id: existing.id, receiver_id: user.id }).delete()
+
+      return { channel: existing, created: inserted.length > 0 }
     })
 
-    if ('error' in result) {
-      return response.forbidden({ message: result.error })
-    }
-
-    return response.status(result.created ? 201 : 200).send({ channel: result.channel })
+    return response.status(created ? 201 : 200).send({ channel })
   }
+
+  /**
+   * POST /account/channels/:id/revoke   { nickname }
+   * The owner of a private channel removes a member or cancels their invitation.
+   */
   async revoke({ auth, params, request, response }: HttpContext) {
     const user = auth.getUserOrFail()
-    const channelId = Number(params.id)
-    if (!Number.isSafeInteger(channelId) || channelId <= 0) {
-      return response.badRequest({ message: 'Invalid channel ID.' })
-    }
+    const channelId = requireId(params.id, 'channel')
     const { nickname } = await request.validateUsing(revokeChannelMemberValidator)
 
-    const result = await db.transaction(async (trx) => {
-      // Use the same lock as invite/accept/join so revocation cannot leave an old invitation.
-      const channel = await trx.from('channels').where('id', channelId).forUpdate().first()
-      if (!channel) return { status: 404, error: 'Channel does not exist.' }
+    const targetId = await db.transaction(async (trx) => {
+      const channel = await lockChannel(trx, channelId)
       if (!channel.is_private || channel.owner_id !== user.id) {
-        return { status: 403, error: 'Only the owner of a private channel can use /revoke.' }
+        throw new RequestException('Only the owner of a private channel can use /revoke.', {
+          status: 403,
+        })
       }
-      const membership = await trx
-        .from('channel_members')
-        .where({ channel_id: channelId, user_id: user.id })
-        .first()
-      const ban = await trx
-        .from('channel_bans')
-        .where({ channel_id: channelId, user_id: user.id })
-        .first()
-      if (!membership || ban) return { status: 403, error: 'You cannot manage this channel.' }
+      await requireAccess(trx, channelId, user.id, 'You cannot manage this channel.')
 
       const target = await trx.from('users').where('nickname', nickname).first()
-      if (!target) return { status: 404, error: 'User does not exist.' }
+      if (!target) throw new RequestException('User does not exist.', { status: 404 })
       if (target.id === user.id) {
-        return {
+        throw new RequestException('You cannot revoke yourself. Use /quit to delete the channel.', {
           status: 403,
-          error: 'You cannot revoke yourself. Use /quit to delete the channel.',
-        }
+        })
       }
 
       const removedMembers = await trx
@@ -212,60 +202,43 @@ export default class ChannelsController {
         .where({ channel_id: channelId, receiver_id: target.id })
         .delete()
         .returning('id')
-      if (!removedMembers.length && !removedInvites.length) {
-        return { status: 404, error: 'User is not a member and has no pending invitation.' }
+      if (removedMembers.length === 0 && removedInvites.length === 0) {
+        throw new RequestException('User is not a member and has no pending invitation.', {
+          status: 404,
+        })
       }
-      return { status: 204, userId: target.id as number }
+
+      return target.id as number
     })
 
-    if ('error' in result) return response.status(result.status).send({ message: result.error })
-    socketConnections.revokeChannelAccess(channelId, result.userId)
+    socketConnections.revokeChannelAccess(channelId, targetId)
     return response.noContent()
   }
 
+  /**
+   * DELETE /account/channels/:id/membership
+   * A member leaves the channel. When the owner leaves, the channel is deleted.
+   */
   async leave({ auth, params, response }: HttpContext) {
     const user = auth.getUserOrFail()
-    const channelId = Number(params.id)
+    const channelId = requireId(params.id, 'channel')
 
-    if (!Number.isSafeInteger(channelId) || channelId <= 0) {
-      return response.badRequest({ message: 'Wrong channel ID' })
-    }
+    await db.transaction(async (trx) => {
+      const channel = await lockChannel(trx, channelId)
 
-    const result = await db.transaction(async (trx) => {
-      const channel = await Channel.query({ client: trx })
-        .where('id', channelId)
-        .forUpdate()
-        .first()
-
-      if (!channel) return 'not_found'
-
-      if (channel.ownerId === user.id) {
-        await channel.delete()
-        return 'deleted'
+      if (channel.owner_id === user.id) {
+        // Members, messages and invitations are removed by ON DELETE CASCADE.
+        await trx.from('channels').where('id', channelId).delete()
+        return
       }
 
-      const membership = await trx
-        .from('channel_members')
-        .where('channel_id', channel.id)
-        .where('user_id', user.id)
-        .first()
-
-      if (!membership) return 'forbidden'
-
+      const membership = await findMembership(trx, channelId, user.id)
+      if (!membership) {
+        throw new RequestException('You are not a member of this channel.', { status: 403 })
+      }
       await trx.from('channel_members').where('id', membership.id).delete()
-
-      return 'left'
     })
 
-    if (result === 'not_found') {
-      return response.notFound({ message: 'Channel does not exists' })
-    }
-
-    if (result === 'forbidden') {
-      return response.forbidden({ message: 'Not a member of this channel' })
-    }
-
-    socketConnections.leaveChannel(channelId, result === 'deleted' ? undefined : user.id)
     return response.noContent()
   }
 }

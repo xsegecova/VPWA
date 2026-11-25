@@ -67,12 +67,12 @@
             {{ channel.name }}
           </q-item-label>
           <q-item-label
-            v-if="channel.messages.length > 0"
+            v-if="preview(channel)"
             caption
             lines="1"
-            :class="{ 'text-primary': messageMentionsUser(channel.messages.at(-1)!.text, me) }"
+            :class="{ 'text-primary': preview(channel)?.mentionsMe }"
           >
-            <b>{{ channel.messages.at(-1)!.nickname }}:</b> {{ channel.messages.at(-1)!.text }}
+            <b>{{ preview(channel)?.nickname }}:</b> {{ preview(channel)?.text }}
           </q-item-label>
         </q-item-section>
         <q-item-section v-if="activity(channel)" side>
@@ -137,6 +137,18 @@ const newName = ref('')
 const newPrivate = ref(false)
 const createError = ref('')
 
+/** The channel's last message, shown under its name in the list. */
+function preview(channel: Channel) {
+  const last = channel.messages.at(-1)
+  if (!last) return null
+  return {
+    nickname: last.nickname,
+    text: last.text,
+    mentionsMe: messageMentionsUser(last.text, me.value),
+  }
+}
+
+/** Which badge the channel shows: '@' for a mention, 'new' for unread messages. */
 function activity(channel: Channel) {
   if (hasMention(channel)) return 'mention'
   if (isUnread(channel) && !notificationsDirectOnly.value) return 'new'

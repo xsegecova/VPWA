@@ -3,7 +3,8 @@
 | Routes file
 |--------------------------------------------------------------------------
 |
-| The routes file is used for defining the HTTP routes.
+| Every route starts with /api/v1. Live chat (sending and loading messages)
+| runs over socket.io instead, see providers/socket_provider.ts.
 |
 */
 
@@ -16,6 +17,7 @@ const InvitesController = () => import('#controllers/invites_controller')
 
 router
   .group(() => {
+    // Anyone: create an account or log in.
     router
       .group(() => {
         router.post('signup', [controllers.NewAccount, 'store'])
@@ -24,19 +26,22 @@ router
       .prefix('auth')
       .as('auth')
 
+    // Logged-in users only (Authorization: Bearer <token>).
     router
       .group(() => {
+        router.get('profile', [controllers.Profile, 'show'])
+        router.post('logout', [controllers.AccessTokens, 'destroy'])
+
+        router.get('channels', [ChannelsController, 'index'])
         router.post('channels', [ChannelsController, 'store'])
         router.post('channels/:id/read', [ChannelsController, 'markRead'])
         router.post('channels/:id/revoke', [ChannelsController, 'revoke'])
+        router.delete('channels/:id/membership', [ChannelsController, 'leave'])
+
+        router.get('invites', [InvitesController, 'index'])
         router.post('channels/:id/invites', [InvitesController, 'store'])
         router.post('invites/:id/accept', [InvitesController, 'accept'])
-        router.post('logout', [controllers.AccessTokens, 'destroy'])
-        router.get('profile', [controllers.Profile, 'show'])
-        router.get('invites', [InvitesController, 'index'])
-        router.get('channels', [ChannelsController, 'index'])
         router.delete('invites/:id', [InvitesController, 'destroy'])
-        router.delete('channels/:id/membership', [ChannelsController, 'leave'])
       })
       .prefix('account')
       .as('profile')

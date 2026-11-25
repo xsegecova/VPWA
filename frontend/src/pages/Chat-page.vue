@@ -104,7 +104,15 @@ import { useChannel } from '@/composables/useChannel'
 import { messageMentionsUser } from '@/utils/mentions'
 
 const $q = useQuasar()
-const { activeChannel: channel, isOwner, me, showChannelInfo, loadHistory, leave } = useChannel()
+const {
+  activeChannel: channel,
+  isOwner,
+  me,
+  showChannelInfo,
+  loadLatestMessages,
+  loadOlderMessages,
+  leave,
+} = useChannel()
 
 const scroller = ref<HTMLDivElement | null>(null)
 const infiniteScroll = ref<QInfiniteScroll | null>(null)
@@ -154,7 +162,7 @@ watch(
 const loadOlder: NonNullable<QInfiniteScroll['$props']['onLoad']> = async (_index, done) => {
   const current = channel.value
   if (!current) return done(true)
-  const ok = await loadHistory(current, true)
+  const ok = await loadOlderMessages(current)
   done(!ok || !current.history.hasMore)
 }
 
@@ -166,7 +174,7 @@ function retry() {
     infiniteScroll.value?.resume()
     infiniteScroll.value?.trigger()
   } else {
-    void loadHistory(current)
+    void loadLatestMessages(current)
   }
 }
 
