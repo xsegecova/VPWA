@@ -1,17 +1,17 @@
 <template>
-  <div class="fullscreen bg-dark text-main text-center q-pa-md flex flex-center">
+  <div class="fullscreen bg-dark text-center q-pa-md flex flex-center">
     <div>
       <div style="font-size: 30vh">404</div>
-
-      <div class="text-h2" style="opacity: 0.4">Oops. Nothing here...</div>
-
+      <div class="text-h2 text-grey">Oops. Nothing here...</div>
       <q-btn
-        class="q-mt-xl text-main bg-secondary"
+        class="q-mt-xl"
+        color="primary"
+        text-color="dark"
         unelevated
-        to="/"
-        label="Go Home"
         no-caps
-      />  
+        to="/"
+        label="Go home"
+      />
     </div>
   </div>
 </template>

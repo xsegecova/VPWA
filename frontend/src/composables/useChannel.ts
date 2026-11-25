@@ -1,628 +1,324 @@
-import { computed, ref } from 'vue'
-import { userStatuses, type Channel, type Message, type UserStatus } from '@/types'
-import { getCurNickname, hasAccessToken, logout as logoutFromApi } from '@/services/auth'
-import { TOKEN_KEY } from '@/services/api'
-import {
-  fetchChannels,
-  markChannelRead,
-  revokeChannelMember,
-  leaveChannel as leaveChannelFromApi,
-} from '@/services/channels'
-import {
-  sendInvite,
-  fetchInvites,
-  acceptInvite as acceptInviteFromApi,
-  rejectInvite as rejectInviteFromApi,
-  type ApiInvite,
-} from '@/services/invites'
-import { sendChannelMessage, fetchMessageHistory, type ApiMessage } from '@/services/messages'
+import { computed, ref, watch } from 'vue'
+import type { Channel, UserStatus } from '@/types'
+import { errorMessage } from '@/services/api'
+import { getStoredUser, logout as apiLogout } from '@/services/auth'
+import * as channelsApi from '@/services/channels'
+import * as invitesApi from '@/services/invites'
+import { fetchMessageHistory, sendChannelMessage, type ApiMessage } from '@/services/messages'
+import { socket } from '@/services/socket'
 import { messageMentionsUser } from '@/utils/mentions'
 
-export type MessageMentionMatcher = (text: string, nickname: string) => boolean
+// Shared chat state. Module-level refs make every useChannel() call see the same data.
+const channels = ref<Channel[]>([])
+const invites = ref<invitesApi.ApiInvite[]>([])
+const pendingInviteIds = ref(new Set<number>())
+const activeChannelId = ref<number | null>(null)
+const me = ref('')
+// TODO: persist status and notification preference on the server.
+const userStatus = ref<UserStatus>(1)
+const notificationsDirectOnly = ref(false)
+const commandError = ref('')
+const showChannelInfo = ref(false)
 
-type ChannelState = ReturnType<typeof createChannelState>
-type MessageHistory = {
-  loaded: boolean
-  loading: boolean
-  loadingOlder: boolean
-  hasMore: boolean
-  beforeId: number | null
-  error: string
-  version: number
+// Incremented whenever local state changes in a way an in-flight channel list must not undo.
+let refreshSeq = 0
+let syncTimer: ReturnType<typeof setInterval> | undefined
+
+const activeChannel = computed(
+  () => channels.value.find((channel) => channel.id === activeChannelId.value) ?? null,
+)
+const isOwner = computed(() => activeChannel.value?.owner === me.value)
+const sortedChannels = computed(() =>
+  [...channels.value].sort((a, b) => activityTime(b) - activityTime(a) || b.id - a.id),
+)
+
+function activityTime(channel: Channel) {
+  return Date.parse(channel.lastMessageAt ?? channel.joinedAt) || 0
 }
-type ServerChannel = Channel & {
-  id: number
-  joinedAt: string
-  membershipId: number
-  lastMessageAt: string | null
-  history: MessageHistory
-  reading: { through: number; confirmed: number; pending: boolean }
+
+function findChannel(id: number) {
+  return channels.value.find((channel) => channel.id === id)
 }
-let sharedChannelState: ChannelState | null = null
 
-// TODO: user status, notification preference, /kick and typing drafts
-// are not implemented on the server yet.
-const NOT_AVAILABLE = 'This chat action is not available yet.'
-
-function getLatestMessageTime(channel: ServerChannel): number {
-  const latestMessage = channel.messages[channel.messages.length - 1]
-  return Math.max(
-    Date.parse(channel.joinedAt) || 0,
-    Date.parse(channel.lastMessageAt ?? '') || 0,
-    latestMessage ? Date.parse(latestMessage.kedy) || 0 : 0,
+function isUnread(channel: Channel) {
+  const last = channel.messages.at(-1)
+  return (
+    channel.id !== activeChannelId.value &&
+    !!last &&
+    last.nickname !== me.value &&
+    last.id > channel.lastReadMessageId
   )
 }
 
-function toChatMessage(message: ApiMessage): Channel['messages'][number] {
-  return {
-    id: message.id,
-    fromUser: message.nickname,
-    text: message.text,
-    kedy: message.createdAt,
-    status: message.sendState,
-    readBy: [message.nickname],
+function hasMention(channel: Channel) {
+  return (
+    channel.id !== activeChannelId.value &&
+    channel.messages.some(
+      (message) =>
+        message.id > channel.lastReadMessageId &&
+        message.nickname !== me.value &&
+        messageMentionsUser(message.text, me.value),
+    )
+  )
+}
+
+async function refreshChannels() {
+  const seq = ++refreshSeq
+  try {
+    const [serverChannels, serverInvites] = await Promise.all([
+      channelsApi.fetchChannels(),
+      invitesApi.fetchInvites(),
+    ])
+    if (seq !== refreshSeq) return
+    channels.value = serverChannels.map((channel) => {
+      const cached = findChannel(channel.id)
+      return {
+        id: channel.id,
+        name: channel.name,
+        isPrivate: channel.isPrivate,
+        owner: channel.owner.nickname,
+        people: channel.people,
+        joinedAt: channel.joinedAt,
+        lastMessageAt: channel.lastMessageAt,
+        lastReadMessageId: Math.max(channel.lastReadMessageId, cached?.lastReadMessageId ?? 0),
+        messages: cached?.messages ?? [],
+        history: cached?.history ?? {
+          loaded: false,
+          loading: false,
+          hasMore: false,
+          beforeId: null,
+          error: '',
+        },
+      }
+    })
+    invites.value = serverInvites
+    if (!activeChannel.value) activeChannelId.value = sortedChannels.value[0]?.id ?? null
+  } catch (error) {
+    if (seq === refreshSeq) commandError.value = errorMessage(error, 'Could not load channels')
   }
 }
 
-function createMessageHistory(): MessageHistory {
-  return {
-    loaded: false,
-    loading: false,
-    loadingOlder: false,
-    hasMore: false,
-    beforeId: null,
-    error: '',
-    version: 0,
+/** Loads the newest page of history, or the page before the oldest loaded message. */
+async function loadHistory(channel: Channel, older = false): Promise<boolean> {
+  const history = channel.history
+  if (history.loading) return true
+  if (older && (!history.hasMore || !history.beforeId)) return false
+  history.loading = true
+  history.error = ''
+  try {
+    const page = await fetchMessageHistory(channel.id, older ? history.beforeId! : undefined)
+    // A fresh page replaces the cache, except live messages newer than the page.
+    const newestId = page.messages.at(-1)?.id ?? 0
+    const kept = older ? channel.messages : channel.messages.filter((m) => m.id > newestId)
+    const byId = new Map([...page.messages, ...kept].map((m) => [m.id, m]))
+    channel.messages = [...byId.values()].sort((a, b) => a.id - b.id)
+    history.hasMore = page.hasMore
+    history.beforeId = page.nextBeforeId
+    history.loaded = true
+    return true
+  } catch (error) {
+    history.error = errorMessage(error, 'Could not load messages')
+    return false
+  } finally {
+    history.loading = false
+    if (channel.id === activeChannelId.value) void markRead()
   }
+}
+
+async function markRead() {
+  const channel = activeChannel.value
+  const lastId = channel?.messages.at(-1)?.id
+  if (
+    !channel ||
+    !lastId ||
+    !channel.history.loaded ||
+    document.visibilityState === 'hidden' ||
+    lastId <= channel.lastReadMessageId
+  ) {
+    return
+  }
+  channel.lastReadMessageId = lastId
+  try {
+    const confirmed = await channelsApi.markChannelRead(channel.id, lastId)
+    channel.lastReadMessageId = Math.max(channel.lastReadMessageId, confirmed)
+  } catch {
+    // The badge stays cleared; the next read marker covers this message too.
+  }
+}
+
+function receiveMessage(message: ApiMessage) {
+  const channel = findChannel(message.channelId)
+  if (!channel || channel.messages.some((m) => m.id === message.id)) return
+  channel.messages.push(message)
+  channel.lastMessageAt = message.createdAt
+  if (channel.id === activeChannelId.value) void markRead()
+  showNotification(channel, message)
+}
+
+function showNotification(channel: Channel, message: ApiMessage) {
+  const mentioned = messageMentionsUser(message.text, me.value)
+  if (
+    message.nickname === me.value ||
+    userStatus.value !== 1 ||
+    document.visibilityState === 'visible' ||
+    (notificationsDirectOnly.value && !mentioned) ||
+    typeof Notification === 'undefined' ||
+    Notification.permission !== 'granted'
+  ) {
+    return
+  }
+  const text = message.text.length > 80 ? `${message.text.slice(0, 77)}...` : message.text
+  const notification = new Notification(message.nickname, {
+    body: `[${channel.name}] ${text}`,
+    tag: String(message.id),
+  })
+  notification.onclick = () => window.focus()
+}
+
+function removeChannel(channelId: number) {
+  refreshSeq++
+  channels.value = channels.value.filter((channel) => channel.id !== channelId)
+  invites.value = invites.value.filter((invite) => invite.channelId !== channelId)
+  if (activeChannelId.value === channelId) {
+    activeChannelId.value = sortedChannels.value[0]?.id ?? null
+  }
+}
+
+function requireActiveChannel() {
+  if (!activeChannel.value) throw new Error('Open a channel first')
+  return activeChannel.value
+}
+
+async function join(name: string, isPrivate: boolean) {
+  const channel = await channelsApi.joinChannel(name, isPrivate)
+  await refreshChannels()
+  activeChannelId.value = channel.id
+}
+
+async function leave() {
+  const channel = requireActiveChannel()
+  await channelsApi.leaveChannel(channel.id)
+  removeChannel(channel.id)
+}
+
+async function send(text: string) {
+  await sendChannelMessage(requireActiveChannel().id, text)
+}
+
+async function invite(nickname: string) {
+  await invitesApi.sendInvite(requireActiveChannel().id, nickname)
+}
+
+async function revoke(nickname: string) {
+  await channelsApi.revokeChannelMember(requireActiveChannel().id, nickname)
+  await refreshChannels()
+}
+
+async function answerInvite(invite: invitesApi.ApiInvite, accept: boolean) {
+  if (pendingInviteIds.value.has(invite.id)) return
+  pendingInviteIds.value.add(invite.id)
+  commandError.value = ''
+  try {
+    if (accept) {
+      const channel = await invitesApi.acceptInvite(invite.id)
+      await refreshChannels()
+      activeChannelId.value = channel.id
+    } else {
+      await invitesApi.rejectInvite(invite.id)
+      invites.value = invites.value.filter((item) => item.id !== invite.id)
+    }
+  } catch (error) {
+    commandError.value = errorMessage(error, 'Could not answer the invitation')
+  } finally {
+    pendingInviteIds.value.delete(invite.id)
+  }
+}
+
+watch(activeChannelId, () => {
+  showChannelInfo.value = false
+  const channel = activeChannel.value
+  if (channel && !channel.history.loaded) void loadHistory(channel)
+  void markRead()
+})
+
+function onVisibilityChange() {
+  if (document.visibilityState !== 'visible') return
+  void refreshChannels()
+  void markRead()
+}
+
+function onConnect() {
+  // Messages may have been missed while disconnected, so every cached history is stale.
+  for (const channel of channels.value) channel.history.loaded = false
+  if (activeChannel.value) void loadHistory(activeChannel.value)
+}
+
+function onConnectError(error: Error) {
+  commandError.value = error.message
+}
+
+function onChannelRevoked({ channelId }: { channelId: number }) {
+  removeChannel(channelId)
+}
+
+function start() {
+  me.value = getStoredUser()?.nickname ?? ''
+  socket.on('connect', onConnect)
+  socket.on('connect_error', onConnectError)
+  socket.on('message:created', receiveMessage)
+  socket.on('channel:revoked', onChannelRevoked)
+  socket.connect()
+  void refreshChannels()
+  // Invites and channel membership changes have no socket events yet.
+  syncTimer = setInterval(() => void refreshChannels(), 3000)
+  document.addEventListener('visibilitychange', onVisibilityChange)
+}
+
+function stop() {
+  clearInterval(syncTimer)
+  document.removeEventListener('visibilitychange', onVisibilityChange)
+  socket.off('connect', onConnect)
+  socket.off('connect_error', onConnectError)
+  socket.off('message:created', receiveMessage)
+  socket.off('channel:revoked', onChannelRevoked)
+  socket.disconnect()
+}
+
+async function logout() {
+  await apiLogout()
+  stop()
+  refreshSeq++
+  channels.value = []
+  invites.value = []
+  activeChannelId.value = null
+  commandError.value = ''
 }
 
 export function useChannel() {
-  if (!sharedChannelState) {
-    sharedChannelState = createChannelState()
-  }
-  return sharedChannelState
-}
-
-function createChannelState() {
-  const channels = ref<ServerChannel[]>([])
-  const invites = ref<ApiInvite[]>([])
-  const pendingInviteIds = ref(new Set<number>())
-  const messages = ref<Message[]>([])
-  const activeChannelName = ref<string | null>(null)
-  const userStatus = ref<UserStatus>(userStatuses.online)
-  const notificationsDirectOnly = ref(false)
-  const text = ref('')
-  const commandError = ref('')
-  const showChannelInfo = ref(false)
-  let loadedToken = sessionStorage.getItem(TOKEN_KEY)
-  let refreshVersion = 0
-  let syncUsers = 0
-  let syncTimer: ReturnType<typeof setInterval> | null = null
-  let syncing = false
-
-  function applyReadMarker(channel: ServerChannel) {
-    const nickname = getCurNickname()
-    if (!nickname) return
-    for (const message of channel.messages) {
-      if (
-        message.id !== undefined &&
-        message.id <= channel.reading.through &&
-        !message.readBy.includes(nickname)
-      ) {
-        message.readBy.push(nickname)
-      }
-    }
-  }
-
-  function markActiveChannelRead() {
-    const channel = activeChannel.value
-    const token = sessionStorage.getItem(TOKEN_KEY)
-    if (
-      !channel ||
-      !token ||
-      document.visibilityState === 'hidden' ||
-      !channel.history.loaded ||
-      channel.history.loading
-    )
-      return
-    const messageId = channel.messages.at(-1)?.id
-    if (!messageId) return
-    channel.reading.through = Math.max(channel.reading.through, messageId)
-    applyReadMarker(channel)
-    void persistReadMarker(channel, token)
-  }
-
-  async function persistReadMarker(channel: ServerChannel, token: string) {
-    const reading = channel.reading
-    if (reading.pending || reading.confirmed >= reading.through) return
-    const target = reading.through
-    reading.pending = true
-    let saved = false
-    try {
-      const confirmed = await markChannelRead(channel.id, target)
-      if (token !== sessionStorage.getItem(TOKEN_KEY)) return
-      reading.confirmed = Math.max(reading.confirmed, confirmed)
-      reading.through = Math.max(reading.through, confirmed)
-      const current = channels.value.find((item) => item.id === channel.id)
-      if (current?.reading === reading) applyReadMarker(current)
-      saved = true
-    } catch {
-      // Retry on the next visible refresh; do not restore an already cleared badge.
-    } finally {
-      reading.pending = false
-      if (
-        saved &&
-        reading.through > reading.confirmed &&
-        token === sessionStorage.getItem(TOKEN_KEY)
-      ) {
-        const current = channels.value.find((item) => item.id === channel.id)
-        if (current?.reading === reading) void persistReadMarker(current, token)
-      }
-    }
-  }
-
-  async function syncFromServer() {
-    if (syncing || !hasAccessToken()) return
-    syncing = true
-    try {
-      await refreshChannels()
-    } finally {
-      syncing = false
-    }
-  }
-
-  function receiveMessage(message: ApiMessage) {
-    if (!hasAccessToken() || loadedToken !== sessionStorage.getItem(TOKEN_KEY)) return
-
-    const channel = channels.value.find((item) => item.id === message.channelId)
-
-    if (!channel) return
-    if (channel.messages.some((item) => item.id === message.id)) return
-
-    channel.messages.push(toChatMessage(message))
-    applyReadMarker(channel)
-
-    if (activeChannelName.value === channel.name) {
-      loadMessages()
-    }
-  }
-
-  async function loadChannelHistory(channelId: number) {
-    const token = sessionStorage.getItem(TOKEN_KEY)
-    const initialChannel = channels.value.find((item) => item.id === channelId)
-    if (!token || !initialChannel) return
-    const state = initialChannel.history
-    const version = ++state.version
-    state.loaded = false
-    state.loading = true
-    state.loadingOlder = false
-    state.error = ''
-    try {
-      const page = await fetchMessageHistory(channelId) // messages from server history - one page
-      if (token !== sessionStorage.getItem(TOKEN_KEY) || token !== loadedToken) return
-      const channel = channels.value.find((item) => item.id === channelId)
-      if (!channel || channel.history !== state || state.version !== version) return
-      // On reconnect start with a contiguous latest page; keep newer live events.
-      const newestId = page.messages.at(-1)?.id ?? 0
-      // msg preparation
-      const merged = new Map(page.messages.map((message) => [message.id, toChatMessage(message)]))
-      for (const message of channel.messages) {
-        if (message.id !== undefined && (merged.has(message.id) || message.id > newestId)) {
-          merged.set(message.id, message)
-        }
-      }
-      channel.messages = [...merged.values()].sort((a, b) => a.id! - b.id!)
-      applyReadMarker(channel)
-      state.loaded = true
-      state.hasMore = page.hasMore
-      state.beforeId = page.nextBeforeId
-      // visualization of msgs
-      if (activeChannelName.value === channel.name) loadMessages()
-    } catch (error) {
-      if (token === sessionStorage.getItem(TOKEN_KEY) && state.version === version) {
-        state.error = error instanceof Error ? error.message : 'Could not load messages'
-      }
-    } finally {
-      if (state.version === version) {
-        state.loading = false
-        if (activeChannel.value?.id === channelId) markActiveChannelRead()
-      }
-    }
-  }
-
-  async function loadOlderChannelMessages(): Promise<boolean> {
-    const channel = activeChannel.value
-    const token = sessionStorage.getItem(TOKEN_KEY)
-    if (!channel || !token) return false
-    const state = channel.history
-    if (state.loading || state.loadingOlder || !state.loaded || !state.hasMore || !state.beforeId) {
-      return false
-    }
-    const version = state.version
-    state.loadingOlder = true
-    state.error = ''
-    try {
-      const page = await fetchMessageHistory(channel.id, state.beforeId)
-      if (token !== sessionStorage.getItem(TOKEN_KEY) || token !== loadedToken) return false
-      const current = channels.value.find((item) => item.id === channel.id)
-      if (!current || current.history !== state || state.version !== version) return false
-      const merged = new Map(page.messages.map((message) => [message.id, toChatMessage(message)]))
-      for (const message of current.messages) {
-        if (message.id !== undefined) merged.set(message.id, message)
-      }
-      current.messages = [...merged.values()].sort((a, b) => a.id! - b.id!)
-      applyReadMarker(current)
-      state.hasMore = page.hasMore
-      state.beforeId = page.nextBeforeId
-      if (activeChannelName.value === current.name) loadMessages()
-      return true
-    } catch (error) {
-      if (token === sessionStorage.getItem(TOKEN_KEY) && state.version === version) {
-        state.error = error instanceof Error ? error.message : 'Could not load older messages'
-      }
-      return false
-    } finally {
-      if (state.version === version) state.loadingOlder = false
-    }
-  }
-
-  function startSync() {
-    if (++syncUsers !== 1) return
-    void syncFromServer()
-    syncTimer = setInterval(() => {
-      void syncFromServer()
-    }, 3000)
-    window.addEventListener('focus', syncFromServer)
-    document.addEventListener('visibilitychange', syncFromServer)
-  }
-
-  function stopSync() {
-    if (syncUsers === 0 || --syncUsers !== 0) return
-    if (syncTimer) clearInterval(syncTimer)
-    syncTimer = null
-    window.removeEventListener('focus', syncFromServer)
-    document.removeEventListener('visibilitychange', syncFromServer)
-  }
-
-  const activeChannel = computed(
-    () => channels.value.find((channel) => channel.name === activeChannelName.value) ?? null,
-  )
-
-  const historyLoaded = computed(() => activeChannel.value?.history.loaded ?? false)
-  const historyLoading = computed(() => activeChannel.value?.history.loading ?? false)
-  const historyLoadingOlder = computed(() => activeChannel.value?.history.loadingOlder ?? false)
-  const hasOlderMessages = computed(() => activeChannel.value?.history.hasMore ?? false)
-  const historyError = computed(() => activeChannel.value?.history.error ?? '')
-  const isChannelAdmin = computed(() => {
-    const currentNickname = getCurNickname()
-    return !!currentNickname && activeChannel.value?.owner === currentNickname
-  })
-  const sortedChannels = computed(() =>
-    [...channels.value].sort(
-      (first, second) =>
-        getLatestMessageTime(second) - getLatestMessageTime(first) ||
-        second.membershipId - first.membershipId,
-    ),
-  )
-
-  const unreadChannels = computed(() => {
-    const currentNickname = getCurNickname()
-    if (!currentNickname) return new Set<string>()
-
-    return new Set(
-      channels.value
-        .filter((channel) => {
-          const latestMessage = channel.messages[channel.messages.length - 1]
-          return (
-            latestMessage &&
-            !latestMessage.readBy.includes(currentNickname) &&
-            channel.name !== activeChannelName.value
-          )
-        })
-        .map((channel) => channel.name),
-    )
-  })
-
-  const mentionedChannels = computed(() => {
-    const currentNickname = getCurNickname()
-    if (!currentNickname) return new Set<string>()
-
-    return new Set(
-      channels.value
-        .filter((channel) => channel.name !== activeChannelName.value)
-        .filter((channel) => {
-          return channel.messages.some(
-            (message) =>
-              !message.readBy.includes(currentNickname) &&
-              message.fromUser !== currentNickname &&
-              messageMentionsUser(message.text, currentNickname),
-          )
-        })
-        .map((channel) => channel.name),
-    )
-  })
-
-  function loadMessages() {
-    // Socket history and live events both populate the channel's message cache.
-    messages.value = activeChannel.value?.messages ?? []
-    void markActiveChannelRead()
-  }
-
-  async function refreshChannels() {
-    const version = ++refreshVersion
-    const token = sessionStorage.getItem(TOKEN_KEY)
-    if (!token || token !== loadedToken) {
-      channels.value = []
-      invites.value = []
-      messages.value = []
-      activeChannelName.value = null
-      loadedToken = token
-    }
-    if (!token) return false
-
-    try {
-      const [serverChannels, serverInvites] = await Promise.all([fetchChannels(), fetchInvites()])
-      // Discard responses belonging to a session that has since logged out.
-      if (token !== sessionStorage.getItem(TOKEN_KEY) || version !== refreshVersion) return false
-      // prepares info for frontend
-      channels.value = serverChannels.map((channel) => {
-        const cached = channels.value.find((item) => item.id === channel.id)
-        const lastReadMessageId = channel.lastReadMessageId ?? 0
-        const reading = cached?.reading ?? { through: 0, confirmed: 0, pending: false }
-        reading.confirmed = Math.max(reading.confirmed, lastReadMessageId)
-        reading.through = Math.max(reading.through, lastReadMessageId)
-        return {
-          id: channel.id,
-          joinedAt: channel.joinedAt,
-          membershipId: channel.membershipId,
-          lastMessageAt: channel.lastMessageAt,
-          reading,
-          history:
-            channels.value.find((item) => item.id === channel.id)?.history ??
-            createMessageHistory(),
-          name: channel.name,
-          isPrivate: channel.isPrivate,
-          owner: channel.owner.nickname,
-          people: channel.people,
-          messages: channels.value.find((item) => item.id === channel.id)?.messages ?? [],
-          currentMessages:
-            channels.value.find((item) => item.id === channel.id)?.currentMessages ?? [],
-        }
-      })
-      channels.value.forEach(applyReadMarker)
-      invites.value = serverInvites
-    } catch (error) {
-      if (token !== sessionStorage.getItem(TOKEN_KEY) || version !== refreshVersion) return false
-      channels.value = []
-      invites.value = []
-      messages.value = []
-      activeChannelName.value = null
-      commandError.value = error instanceof Error ? error.message : 'Could not load channels'
-      return false
-    }
-
-    if (
-      activeChannelName.value &&
-      !channels.value.some((channel) => channel.name === activeChannelName.value)
-    ) {
-      activeChannelName.value = null
-      messages.value = []
-    }
-    if (!activeChannelName.value && channels.value.length > 0) {
-      activeChannelName.value = channels.value[0].name
-    }
-    loadMessages()
-    return true
-  }
-
-  function requireOnlineUser(message: string): string | null {
-    const currentNickname = getCurNickname()
-    if (!currentNickname) return null
-    if (userStatus.value === userStatuses.offline) {
-      commandError.value = message
-      return null
-    }
-    return currentNickname
-  }
-
-  function setCurrentMessage(text: string) {
-    void text
-  }
-
-  async function refresh() {
-    await refreshChannels()
-    loadMessages()
-  }
-
-  function setUserStatus(status: UserStatus) {
-    void status
-    commandError.value = NOT_AVAILABLE
-  }
-
-  function setNotificationsDirectOnly(directOnly: boolean) {
-    void directOnly
-    commandError.value = NOT_AVAILABLE
-  }
-
-  function kickUserFromChannel(user: string, channelName: string): never {
-    void user
-    void channelName
-    throw new Error(NOT_AVAILABLE)
-  }
-
-  async function saveMessage(channelName: string, messageText: string) {
-    const channel = channels.value.find((item) => item.name === channelName)
-
-    if (!channel) {
-      throw new Error('Najprv otvor kanál.')
-    }
-
-    await sendChannelMessage(channel.id, messageText)
-  }
-
-  async function inviteUser(nickname: string): Promise<void> {
-    const channel = activeChannel.value
-
-    if (!channel) {
-      throw new Error('Najprv otvor kanál.')
-    }
-
-    await sendInvite(channel.id, nickname)
-  }
-
-  async function revokeUser(nickname: string): Promise<void> {
-    const channel = activeChannel.value
-    if (!channel) throw new Error('Open a channel before using /revoke')
-    await revokeChannelMember(channel.id, nickname)
-    await refreshChannels()
-  }
-
-  function receiveChannelRevoked(data: { channelId: number }) {
-    if (!hasAccessToken() || loadedToken !== sessionStorage.getItem(TOKEN_KEY)) return
-    const channel = channels.value.find((item) => item.id === data.channelId)
-    // Discard any channel list request that started before access was revoked.
-    refreshVersion++
-    channels.value = channels.value.filter((item) => item.id !== data.channelId)
-    invites.value = invites.value.filter((invite) => invite.channelId !== data.channelId)
-    if (channel && activeChannelName.value === channel.name) {
-      activeChannelName.value = null
-      messages.value = []
-      showChannelInfo.value = false
-      text.value = ''
-    }
-  }
-
-  async function acceptInvite(invite: ApiInvite) {
-    if (pendingInviteIds.value.has(invite.id)) return
-    pendingInviteIds.value.add(invite.id)
-    const token = sessionStorage.getItem(TOKEN_KEY)
-    commandError.value = ''
-    try {
-      const channel = await acceptInviteFromApi(invite.id)
-      if (token !== sessionStorage.getItem(TOKEN_KEY)) return
-      refreshVersion++
-      invites.value = invites.value.filter((item) => item.id !== invite.id)
-      if (await refreshChannels()) activeChannelName.value = channel.name
-    } catch (error) {
-      if (token === sessionStorage.getItem(TOKEN_KEY)) {
-        commandError.value = error instanceof Error ? error.message : 'Could not accept invitation'
-      }
-    } finally {
-      pendingInviteIds.value.delete(invite.id)
-    }
-  }
-
-  async function rejectInvite(invite: ApiInvite) {
-    if (pendingInviteIds.value.has(invite.id)) return
-    pendingInviteIds.value.add(invite.id)
-    const token = sessionStorage.getItem(TOKEN_KEY)
-    commandError.value = ''
-    try {
-      await rejectInviteFromApi(invite.id)
-      if (token !== sessionStorage.getItem(TOKEN_KEY)) return
-      refreshVersion++
-      invites.value = invites.value.filter((item) => item.id !== invite.id)
-      await refreshChannels()
-    } catch (error) {
-      if (token === sessionStorage.getItem(TOKEN_KEY)) {
-        commandError.value = error instanceof Error ? error.message : 'Could not reject invitation'
-      }
-    } finally {
-      pendingInviteIds.value.delete(invite.id)
-    }
-  }
-
-  async function leaveChannel(channelName: string) {
-    const channel = channels.value.find((item) => item.name === channelName)
-    if (!channel) throw new Error('Select a channel before leaving it.')
-
-    const token = sessionStorage.getItem(TOKEN_KEY)
-    await leaveChannelFromApi(channel.id)
-    if (token !== sessionStorage.getItem(TOKEN_KEY)) return
-
-    // Invalidate any list request started before the channel was removed.
-    refreshVersion++
-    channels.value = channels.value.filter((item) => item.id !== channel.id)
-    if (activeChannelName.value === channelName) {
-      activeChannelName.value = null
-      messages.value = []
-      showChannelInfo.value = false
-    }
-    await refreshChannels()
-  }
-
-  async function cancelActiveChannel(): Promise<boolean> {
-    const currentNickname = getCurNickname()
-    const channelName = activeChannelName.value
-    if (!currentNickname || !channelName) return false
-    commandError.value = ''
-    try {
-      await leaveChannel(channelName)
-      return true
-    } catch (error) {
-      commandError.value = error instanceof Error ? error.message : 'Could not leave the channel'
-      return false
-    }
-  }
-
-  //sets the name of active channel -- neposiela nic na server
-  function openChannel(name: string) {
-    activeChannelName.value = name
-  }
-
-  async function logout() {
-    await logoutFromApi()
-    activeChannelName.value = null
-    messages.value = []
-    channels.value = []
-    invites.value = []
-    window.location.hash = '#/'
-  }
-
   return {
     channels,
+    sortedChannels,
     invites,
     pendingInviteIds,
-    messages,
-    activeChannelName,
+    activeChannelId,
     activeChannel,
-    isChannelAdmin,
+    isOwner,
+    me,
     userStatus,
     notificationsDirectOnly,
     commandError,
-    text,
     showChannelInfo,
-    sortedChannels,
-    unreadChannels,
-    mentionedChannels,
-    messageMentionsUser,
-    refresh,
-    startSync,
-    stopSync,
-    refreshChannels,
-    loadMessages,
-    loadChannelHistory,
-    loadOlderChannelMessages,
-    historyLoaded,
-    historyLoading,
-    historyLoadingOlder,
-    hasOlderMessages,
-    historyError,
-    requireOnlineUser,
-    setCurrentMessage,
-    setUserStatus,
-    setNotificationsDirectOnly,
-    acceptInvite,
-    rejectInvite,
-    cancelActiveChannel,
-    openChannel,
+    isUnread,
+    hasMention,
+    loadHistory,
+    join,
+    leave,
+    send,
+    invite,
+    revoke,
+    answerInvite,
+    start,
+    stop,
     logout,
-    kickUserFromChannel,
-    leaveChannel,
-    saveMessage,
-    inviteUser,
-    revokeUser,
-    receiveChannelRevoked,
-    receiveMessage,
   }
 }

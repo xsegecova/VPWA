@@ -14,7 +14,7 @@ import LoginBox from '@/components/loginBox.vue'
 
 <style scoped lang="scss">
 .back-ground {
-  background: linear-gradient(to bottom, $bg-gradient-1, $bg-gradient-3);
+  background: linear-gradient(to bottom, $dark, #000);
   background-size: 120% 115%;
 }
 

@@ -1,68 +1,14 @@
-// Quasar Sass (& SCSS) Variables
-// --------------------------------------------------
-// To customize the look and feel of this app, you can override
-// the Sass/SCSS variables found in Quasar's source Sass/SCSS files.
-
-// Check documentation for full list of Quasar variables
-
-// Your own variables (that are declared here) and Quasar's own
-// ones will be available out of the box in your .vue/.scss/.sass files
-
-// It's highly recommended to change the default colors
-// to match your app's branding.
-// Tip: Use the "Theme Builder" on Quasar's documentation website.
-// Brand - chat generated color pallete from reference
+// Quasar Sass variables. Brand colors are used through Quasar props
+// and classes, e.g. color="primary", text-accent, bg-dark.
 $primary: #a3d977; // Phosphor green
 $secondary: #789582; // Weathered sage
 $accent: #d1a45d; // Dusty amber
 
-// Quasar dark surfaces
+// Dark mode surfaces (enabled in quasar.config.js)
 $dark: #1e2720;
 $dark-page: #101411;
 
-// Status
 $positive: #83c990;
 $negative: #e08076;
 $info: #85bac9;
 $warning: #dfb968;
-
-// Backgrounds
-$bg-page: $dark-page;
-$bg-sidebar: #171d18;
-$bg-card: $dark;
-$bg-raised: #253027;
-$bg-hover: #2c392f;
-$bg-active: #35482d;
-$bg-input: #141b16;
-
-//borders
-$brd-main: #21321f;
-
-// Text
-$text-main: #e6ebdf;
-$text-secondary: #aab7a5;
-$text-muted: #869680;
-$text-disabled: #62705e;
-$text-on-brand: #142010;
-
-// Borders and focus
-$border-subtle: #2b382e;
-$border-strong: #465b49;
-$focus-ring: $primary;
-
-// Terminal
-$terminal-bg: #0b100c;
-$terminal-text: #b7e58a;
-$terminal-prompt: #d1a45d;
-$terminal-comment: #869680;
-$terminal-error: $negative;
-
-// Chat
-$message-incoming: #253027;
-$message-outgoing: #304329;
-
-// new colors
-
-$bg-gradient-1: $dark;
-$bg-gradient-2: #000000;
-$bg-gradient-3: #000000;

@@ -10,7 +10,7 @@ export type ApiInvite = {
   sendTime: string
 }
 
-export async function fetchInvites(): Promise<ApiInvite[]> {
+export async function fetchInvites() {
   const response = await apiRequest<{ invites: ApiInvite[] }>('/account/invites')
   return response.invites
 }
@@ -23,11 +23,11 @@ export async function acceptInvite(inviteId: number) {
   return response.channel
 }
 
-export async function rejectInvite(inviteId: number): Promise<void> {
+export async function rejectInvite(inviteId: number) {
   await apiRequest(`/account/invites/${inviteId}`, { method: 'DELETE' })
 }
 
-export async function sendInvite(channelId: number, nickname: string): Promise<void> {
+export async function sendInvite(channelId: number, nickname: string) {
   await apiRequest(`/account/channels/${channelId}/invites`, {
     method: 'POST',
     body: JSON.stringify({ nickname }),

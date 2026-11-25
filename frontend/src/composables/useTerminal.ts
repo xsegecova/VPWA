@@ -1,219 +1,110 @@
-import { computed, ref, type ComputedRef, type Ref } from 'vue'
-import type { Channel } from '@/types'
-import { getCurNickname } from '@/services/auth'
-import { joinChannel } from '@/services/channels'
+import { computed, ref, watch } from 'vue'
+import { useChannel } from './useChannel'
 
 type Command = {
   name: string
   syntax: string
+  /** Number of required arguments. */
+  args: number
+  run: (args: string[]) => unknown
 }
 
-const commands: Command[] = [
-  { name: '/join', syntax: '/join {channelName} [private]' },
-  { name: '/invite', syntax: '/invite {nickname}' },
-  { name: '/revoke', syntax: '/revoke {nickname}' },
-  { name: '/kick', syntax: '/kick {nickname}' },
-  { name: '/leave', syntax: '/leave' },
-  { name: '/quit', syntax: '/quit' },
-  { name: '/cancel', syntax: '/cancel' },
-  { name: '/list', syntax: '/list' },
-  { name: '@', syntax: '@{nickName}' },
-]
+export function useTerminal() {
+  const chat = useChannel()
+  const text = ref('')
+  const selected = ref(0)
 
-type ChannelActions = {
-  activeChannelName: Ref<string | null>
-  activeChannel: ComputedRef<Channel | null>
-  commandError: Ref<string>
-  text: Ref<string>
-  refreshChannels: () => Promise<boolean>
-  loadMessages: () => void
-  requireOnlineUser: (message: string) => string | null
-  setCurrentMessage: (text: string) => void
-  cancelActiveChannel: () => Promise<boolean>
-  saveMessage: (channel: string, text: string) => Promise<void>
-  kickUserFromChannel: (user: string, channel: string) => unknown
-  leaveChannel: (channel: string) => Promise<void>
-  showChannelInfo: Ref<boolean>
-  inviteUser: (nickname: string) => Promise<void>
-  revokeUser: (nickname: string) => Promise<void>
-}
+  const commands: Command[] = [
+    {
+      name: '/join',
+      syntax: '/join {channelName} [private]',
+      args: 1,
+      run: ([name, visibility]) => {
+        if (visibility && visibility !== 'private') throw usage('/join {channelName} [private]')
+        return chat.join(name!, visibility === 'private')
+      },
+    },
+    { name: '/invite', syntax: '/invite {nickname}', args: 1, run: ([nick]) => chat.invite(nick!) },
+    { name: '/revoke', syntax: '/revoke {nickname}', args: 1, run: ([nick]) => chat.revoke(nick!) },
+    {
+      name: '/kick',
+      syntax: '/kick {nickname}',
+      args: 1,
+      run: () => {
+        // TODO: needs a server endpoint.
+        throw new Error('/kick is not available yet')
+      },
+    },
+    { name: '/leave', syntax: '/leave', args: 0, run: () => chat.leave() },
+    { name: '/cancel', syntax: '/cancel', args: 0, run: () => chat.leave() },
+    {
+      name: '/quit',
+      syntax: '/quit',
+      args: 0,
+      run: () => {
+        if (!chat.isOwner.value) throw new Error('Only the channel owner can delete the channel')
+        return chat.leave()
+      },
+    },
+    {
+      name: '/list',
+      syntax: '/list',
+      args: 0,
+      run: () => {
+        if (!chat.activeChannel.value) throw new Error('Open a channel first')
+        chat.showChannelInfo.value = true
+      },
+    },
+  ]
 
-export function useTerminal(channel: ChannelActions) {
-  const text = channel.text
-  const commandError = channel.commandError
-  const commandIndex = ref(0)
-  const filteredCommands = computed(() => {
-    if (!text.value.startsWith('/')) return []
-    return commands.filter((command) => command.name.startsWith(text.value))
+  // The menu is shown only while the command name is being typed.
+  const suggestions = computed(() =>
+    /^\/\S*$/.test(text.value) ? commands.filter((c) => c.name.startsWith(text.value)) : [],
+  )
+
+  watch(text, () => {
+    chat.commandError.value = ''
+    selected.value = 0
   })
 
-  async function sendMessage() {
-    const messageText = text.value.trim()
-    commandError.value = ''
-    const parts = messageText.split(/\s+/)
-    const commandName = parts[0]
-    const nickname = getCurNickname()
+  function usage(syntax: string) {
+    return new Error(`Usage: ${syntax}`)
+  }
 
-    if (commandName === '/quit') {
-      const activeChannel = channel.activeChannel.value
-      if (!activeChannel) {
-        commandError.value = 'Open a channel before using /quit'
-        return
-      }
-      if (!channel.requireOnlineUser('You must be online to delete a channel')) return
-      if (activeChannel.owner !== nickname) {
-        commandError.value = 'Only the channel owner can delete the channel'
-        return
-      }
-      if (await channel.cancelActiveChannel()) {
-        text.value = ''
-        channel.setCurrentMessage('')
-      } else {
-        commandError.value ||= 'Could not delete the channel'
-      }
-      return
-    }
+  function move(step: number) {
+    const next = selected.value + step
+    if (next >= 0 && next < suggestions.value.length) selected.value = next
+  }
 
-    if (commandName === '/invite') {
-      const receiver = parts[1]
-      const channelName = channel.activeChannelName.value
-      if (!receiver || !channelName) {
-        commandError.value = 'Usage: /invite {nickname} while a channel is open'
-        return
-      }
-      const onlineNickname = channel.requireOnlineUser('You must be online to send invitations')
-      if (!onlineNickname) return
-      try {
-        await channel.inviteUser(receiver)
-        text.value = ''
-        channel.setCurrentMessage('')
-      } catch (error) {
-        commandError.value = error instanceof Error ? error.message : 'Could not send invitation'
-      }
-      return
-    }
+  function pick(name: string) {
+    text.value = `${name} `
+  }
 
-    if (commandName === '/revoke') {
-      const target = parts[1]
-      const activeChannel = channel.activeChannel.value
-      if (!target || parts.length !== 2 || !activeChannel) {
-        commandError.value = 'Usage: /revoke {nickname} while a private channel is open'
-        return
-      }
-      if (!channel.requireOnlineUser('You must be online to revoke access')) return
-      if (!activeChannel.isPrivate || activeChannel.owner !== nickname) {
-        commandError.value = 'Only the owner of a private channel can use /revoke'
-        return
-      }
-      try {
-        await channel.revokeUser(target)
-        text.value = ''
-        channel.setCurrentMessage('')
-      } catch (error) {
-        commandError.value = error instanceof Error ? error.message : 'Could not revoke access'
-      }
-      return
-    }
-
-    if (commandName === '/kick') {
-      const user = parts[1]
-      const channelName = channel.activeChannelName.value
-      if (!nickname || !user || !channelName) {
-        commandError.value = 'Usage: /kick {nickname} while a channel is open'
-        return
-      }
-      try {
-        channel.kickUserFromChannel(user, channelName)
-        channel.refreshChannels()
-        text.value = ''
-        channel.setCurrentMessage('')
-      } catch (error) {
-        commandError.value = error instanceof Error ? error.message : 'Could not remove user'
-      }
-      return
-    }
-
-    if (commandName === '/leave') {
-      const channelName = channel.activeChannelName.value
-      if (!nickname || !channelName) {
-        commandError.value = 'Usage: /leave while a channel is open'
-        return
-      }
-      try {
-        await channel.leaveChannel(channelName)
-        text.value = ''
-        channel.setCurrentMessage('')
-      } catch (error) {
-        commandError.value = error instanceof Error ? error.message : 'Could not leave channel'
-      }
-      return
-    }
-
-    if (commandName === '/join') {
-      const channelName = parts[1]
-      const visibility = parts[2]
-      if (!channelName || (visibility && visibility !== 'private')) {
-        commandError.value = 'Usage: /join {channelName} [private]'
-        return
-      }
-      const onlineNickname = channel.requireOnlineUser('You must be online to join a channel')
-      if (!onlineNickname) return
-      try {
-        const joinedChannel = await joinChannel(channelName, visibility === 'private')
-
-        await channel.refreshChannels()
-        channel.activeChannelName.value = joinedChannel.name
-        text.value = ''
-        channel.setCurrentMessage('')
-      } catch (error) {
-        commandError.value = error instanceof Error ? error.message : 'Could not join channel'
-      }
-      return
-    }
-
-    if (commandName === '/cancel') {
-      const activeChannel = channel.activeChannel.value
-      if (!activeChannel) {
-        commandError.value = 'Open a channel before using /cancel'
-        return
-      }
-      const cancelled = await channel.cancelActiveChannel()
-      if (cancelled) {
-        text.value = ''
-        channel.setCurrentMessage('')
-      }
-      return
-    }
-
-    if (commandName === '/list') {
-      if (nickname && channel.activeChannel.value) {
-        channel.showChannelInfo.value = true
-        text.value = ''
-        channel.setCurrentMessage('')
-      }
-      return
-    }
-
-    const channelName = channel.activeChannelName.value
-    if (!messageText || !channelName) return
-
-    if (!channel.requireOnlineUser('You must be online to send messages')) return
-
+  async function submit() {
+    const input = text.value.trim()
+    if (!input) return
     try {
-      await channel.saveMessage(channelName, messageText)
-      channel.loadMessages()
+      if (chat.userStatus.value === 0) throw new Error('You are offline. Change your status first.')
+      if (!input.startsWith('/')) {
+        await chat.send(input)
+      } else {
+        const [name, ...args] = input.split(/\s+/)
+        const command = commands.find((c) => c.name === name)
+        if (!command) throw new Error(`Unknown command ${name}`)
+        if (args.length < command.args) throw usage(command.syntax)
+        await command.run(args)
+      }
       text.value = ''
-      channel.setCurrentMessage('')
     } catch (error) {
-      commandError.value = error instanceof Error ? error.message : 'Could not send message'
+      chat.commandError.value = error instanceof Error ? error.message : 'Command failed'
     }
   }
 
-  return {
-    text,
-    commandError,
-    commandIndex,
-    filteredCommands,
-    sendMessage,
+  function enter() {
+    const suggestion = suggestions.value[selected.value]
+    if (suggestion) pick(suggestion.name)
+    else void submit()
   }
+
+  return { text, selected, suggestions, commandError: chat.commandError, move, pick, enter, submit }
 }

@@ -12,9 +12,6 @@ export type AuthUser = {
   notificationsDirectOnly: boolean
 }
 
-type AuthResult = { user: AuthUser; token: string }
-type Envelope<T> = { data: T }
-
 export type Registration = {
   firstName: string
   lastName: string
@@ -24,46 +21,39 @@ export type Registration = {
   passwordConfirmation: string
 }
 
+type AuthResult = { user: AuthUser; token: string }
+type Envelope<T> = { data: T }
+
 const USER_KEY = 'serpent-auth-user'
 
 export function clearSession() {
   sessionStorage.removeItem(TOKEN_KEY)
   sessionStorage.removeItem(USER_KEY)
-  sessionStorage.removeItem('serpent-current-user')
 }
 
-export function getCurNickname(): string | null {
-  return sessionStorage.getItem('serpent-current-user')
-}
-
-// chech whether a toke is stored
 export function hasAccessToken() {
   return Boolean(sessionStorage.getItem(TOKEN_KEY))
 }
 
-function saveUser(user: AuthUser) {
+export function getStoredUser(): AuthUser | null {
+  const saved = sessionStorage.getItem(USER_KEY)
+  return saved ? (JSON.parse(saved) as AuthUser) : null
+}
+
+function saveSession({ user, token }: AuthResult) {
+  sessionStorage.setItem(TOKEN_KEY, token)
   sessionStorage.setItem(USER_KEY, JSON.stringify(user))
-  //the nickname UI uses is store separatly
-  sessionStorage.setItem('serpent-current-user', user.nickname)
+  return user
 }
 
-//stores token, user data to sessionStorage -- returns user
-function saveSession(result: AuthResult) {
-  sessionStorage.setItem(TOKEN_KEY, result.token)
-  saveUser(result.user)
-  return result.user
-}
-
-//data containes information from registration and save it after success
 export async function register(data: Registration) {
   const response = await apiRequest<Envelope<AuthResult>>('/auth/signup', {
     method: 'POST',
     body: JSON.stringify(data),
-  }) //waits till backend replies
+  })
   return saveSession(response.data)
 }
 
-// frontend send the email and password to its post reqeust
 export async function login(email: string, password: string) {
   const response = await apiRequest<Envelope<AuthResult>>('/auth/login', {
     method: 'POST',
@@ -74,7 +64,7 @@ export async function login(email: string, password: string) {
 
 export async function fetchProfile() {
   const response = await apiRequest<Envelope<AuthUser>>('/account/profile')
-  saveUser(response.data)
+  sessionStorage.setItem(USER_KEY, JSON.stringify(response.data))
   return response.data
 }
 

@@ -1,27 +1,31 @@
+import type { ApiMessage } from '@/services/messages'
+
+// Same values as users.status in the database.
 export type UserStatus = 0 | 1 | 2
 
-export const userStatuses = {
-  offline: 0,
-  online: 1,
-  dnd: 2,
-} as const
+export const statuses = [
+  { value: 1, label: 'Online', color: 'positive' },
+  { value: 2, label: 'Do not disturb', color: 'negative' },
+  { value: 0, label: 'Offline', color: 'grey' },
+] as const
 
-export type MessageStatus = 'sending' | 'sent' | 'delivered' | 'read'
-
-export type Message = {
-  id?: number
-  kedy: string
-  fromUser: string
-  text: string
-  status: MessageStatus
-  readBy: string[]
+export type MessageHistory = {
+  loaded: boolean
+  loading: boolean
+  hasMore: boolean
+  beforeId: number | null
+  error: string
 }
 
 export type Channel = {
-  owner: string
+  id: number
   name: string
   isPrivate: boolean
+  owner: string
   people: string[]
-  messages: Message[]
-  currentMessages: Message[]
+  joinedAt: string
+  lastMessageAt: string | null
+  lastReadMessageId: number
+  messages: ApiMessage[]
+  history: MessageHistory
 }

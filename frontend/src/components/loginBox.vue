@@ -163,3 +163,24 @@ function reset() {
   state.value = 'start'
 }
 </script>
+
+<style scoped lang="scss">
+.login-card {
+  background: $dark;
+  border-style: solid;
+  border-color: #21321f;
+}
+
+.text-main {
+  color: #e6ebdf;
+}
+
+.text-muted {
+  color: #869680;
+}
+
+.text-input-main :deep(.q-field__native),
+.text-input-main :deep(.q-field__label) {
+  color: #aab7a5;
+}
+</style>
