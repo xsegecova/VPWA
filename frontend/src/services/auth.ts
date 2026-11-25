@@ -79,3 +79,10 @@ export async function logout() {
   }
   clearSession()
 }
+
+/** Saves the user's status on the server: 0 = offline, 1 = online, 2 = do not disturb. */
+export async function updateStatus(status: AuthUser['status']) {
+  await apiRequest('/account/status', { method: 'PATCH', body: JSON.stringify({ status }) })
+  const user = getStoredUser()
+  if (user) sessionStorage.setItem(USER_KEY, JSON.stringify({ ...user, status }))
+}

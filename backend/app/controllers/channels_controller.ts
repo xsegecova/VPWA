@@ -18,7 +18,7 @@ const KICK_VOTES_FOR_BAN = 3
 export default class ChannelsController {
   /**
    * GET /account/channels
-   * The user's channels with their owner, member nicknames and
+   * The user's channels with their owner, members (nickname + status) and
    * the id of the last message the user has read.
    */
   async index({ auth, response }: HttpContext) {
@@ -50,7 +50,7 @@ export default class ChannelsController {
       .from('channel_members')
       .join('users', 'users.id', 'channel_members.user_id')
       .whereIn('channel_members.channel_id', channelIds)
-      .select('channel_members.channel_id', 'users.nickname')
+      .select('channel_members.channel_id', 'users.nickname', 'users.status')
 
     return response.ok({
       channels: channels.map((channel) => ({
@@ -59,7 +59,7 @@ export default class ChannelsController {
         lastReadMessageId: lastReadByChannel.get(channel.id) ?? 0,
         people: members
           .filter((member) => member.channel_id === channel.id)
-          .map((member) => member.nickname),
+          .map((member) => ({ nickname: member.nickname, status: member.status })),
       })),
     })
   }

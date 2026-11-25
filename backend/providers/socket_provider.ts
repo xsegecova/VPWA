@@ -137,14 +137,18 @@ export default class SocketProvider {
 
       // Send to every member's own room, so members looking at
       // another channel get it too (unread badge, notifications).
+      // Offline users (status 0) get nothing; their app reloads the
+      // messages when they switch back online.
       const members = await db
         .from('channel_members')
-        .where('channel_id', channelId)
+        .join('users', 'users.id', 'channel_members.user_id')
+        .where('channel_members.channel_id', channelId)
+        .whereNot('users.status', 0)
         .whereNotIn(
-          'user_id',
+          'channel_members.user_id',
           db.from('channel_bans').where('channel_id', channelId).select('user_id')
         )
-        .select('user_id')
+        .select('channel_members.user_id')
       io.to(members.map((member) => `user:${member.user_id}`)).emit('message:created', {
         id: message.id,
         channelId: message.channelId,

@@ -9,6 +9,17 @@ export const statuses = [
   { value: 0, label: 'Offline', color: 'grey' },
 ] as const
 
+/** Label and color of a status, e.g. for the member list. */
+export function statusInfo(status: UserStatus) {
+  return statuses.find((item) => item.value === status) ?? statuses[0]
+}
+
+/** A channel member as the member list (/list) shows it. */
+export type Member = {
+  nickname: string
+  status: UserStatus
+}
+
 export type MessageHistory = {
   loaded: boolean
   loading: boolean
@@ -22,7 +33,7 @@ export type Channel = {
   name: string
   isPrivate: boolean
   owner: string
-  people: string[]
+  people: Member[]
   joinedAt: string
   lastMessageAt: string | null
   lastReadMessageId: number

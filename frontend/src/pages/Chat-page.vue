@@ -70,14 +70,18 @@
         <q-separator />
         <q-list>
           <q-item-label header>Members · {{ channel.people.length }}</q-item-label>
-          <q-item v-for="nickname in channel.people" :key="nickname" dense>
+          <q-item v-for="member in channel.people" :key="member.nickname" dense>
             <q-item-section avatar>
               <q-avatar size="28px" color="grey-9" text-color="accent">
-                {{ nickname.charAt(0).toUpperCase() }}
+                {{ member.nickname.charAt(0).toUpperCase() }}
+                <q-badge floating rounded :color="statusInfo(member.status).color" />
               </q-avatar>
             </q-item-section>
-            <q-item-section>{{ nickname }}</q-item-section>
-            <q-item-section v-if="nickname === channel.owner" side>
+            <q-item-section>
+              <q-item-label>{{ member.nickname }}</q-item-label>
+              <q-item-label caption>{{ statusInfo(member.status).label }}</q-item-label>
+            </q-item-section>
+            <q-item-section v-if="member.nickname === channel.owner" side>
               <q-icon name="key" color="accent" />
             </q-item-section>
           </q-item>
@@ -101,6 +105,7 @@ import { useQuasar, type QInfiniteScroll } from 'quasar'
 import { errorMessage } from '@/services/api'
 import type { ApiMessage } from '@/services/messages'
 import { useChannel } from '@/composables/useChannel'
+import { statusInfo } from '@/types'
 import { messageMentionsUser } from '@/utils/mentions'
 
 const $q = useQuasar()

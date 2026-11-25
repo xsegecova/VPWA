@@ -1,4 +1,5 @@
 import { apiRequest } from './api'
+import type { Member } from '@/types'
 
 export type ApiChannel = {
   id: number
@@ -9,7 +10,7 @@ export type ApiChannel = {
 
 export type ApiChannelDetails = ApiChannel & {
   owner: { id: number; nickname: string }
-  people: string[]
+  people: Member[]
   joinedAt: string
   lastMessageAt: string | null
   lastReadMessageId: number

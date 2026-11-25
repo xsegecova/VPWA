@@ -22,7 +22,7 @@
               clickable
               v-close-popup
               :active="userStatus === status.value"
-              @click="userStatus = status.value"
+              @click="changeStatus(status.value)"
             >
               <q-item-section avatar>
                 <q-icon name="circle" size="12px" :color="status.color" />
@@ -83,7 +83,7 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useQuasar } from 'quasar'
 import { useRouter } from 'vue-router'
-import { statuses } from '@/types'
+import { statuses, type UserStatus } from '@/types'
 import { errorMessage } from '@/services/api'
 import { useChannel } from '@/composables/useChannel'
 import ChannelDrawer from '@/components/ChannelDrawer.vue'
@@ -91,7 +91,7 @@ import ChatCommandInput from '@/components/ChatCommandInput.vue'
 
 const $q = useQuasar()
 const router = useRouter()
-const { me, userStatus, notificationsDirectOnly, start, stop, logout } = useChannel()
+const { me, userStatus, setStatus, notificationsDirectOnly, start, stop, logout } = useChannel()
 
 const drawer = ref(false)
 const notificationsAllowed = ref(
@@ -107,6 +107,14 @@ onUnmounted(stop)
 async function enableNotifications() {
   if (typeof Notification === 'undefined') return
   notificationsAllowed.value = (await Notification.requestPermission()) === 'granted'
+}
+
+async function changeStatus(status: UserStatus) {
+  try {
+    await setStatus(status)
+  } catch (error) {
+    $q.notify({ type: 'negative', message: errorMessage(error, 'Could not change your status') })
+  }
 }
 
 function confirmLogout() {

@@ -13,7 +13,15 @@ export default class NewAccountController {
       await request.validateUsing(signupValidator)
 
     // The password is hashed by the model before it is saved.
-    const user = await User.create({ firstName, lastName, nickname, email, password })
+    // New users start online (status 1); the database default is offline (0).
+    const user = await User.create({
+      firstName,
+      lastName,
+      nickname,
+      email,
+      password,
+      status: 1,
+    })
     const token = await User.accessTokens.create(user)
 
     return serialize({

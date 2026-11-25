@@ -1,7 +1,7 @@
 import { computed, ref, watch } from 'vue'
 import type { Channel, UserStatus } from '@/types'
 import { errorMessage } from '@/services/api'
-import { getStoredUser, logout as apiLogout } from '@/services/auth'
+import { getStoredUser, logout as apiLogout, updateStatus } from '@/services/auth'
 import * as channelsApi from '@/services/channels'
 import * as invitesApi from '@/services/invites'
 import { fetchMessageHistory, sendChannelMessage, type ApiMessage } from '@/services/messages'
@@ -14,8 +14,9 @@ const invites = ref<invitesApi.ApiInvite[]>([])
 const pendingInviteIds = ref(new Set<number>())
 const activeChannelId = ref<number | null>(null)
 const me = ref('')
-// TODO: persist status and notification preference on the server.
+// The user's own status; loaded from the server in start().
 const userStatus = ref<UserStatus>(1)
+// TODO: save the notification preference on the server too.
 const notificationsDirectOnly = ref(false)
 const commandError = ref('')
 const showChannelInfo = ref(false)
@@ -277,10 +278,38 @@ function onVisibilityChange() {
   void markRead()
 }
 
-function onConnect() {
-  // Messages may have been missed while disconnected, so every cached history is stale.
+/**
+ * Reloads messages that may have been missed: after the socket reconnects,
+ * and when the user switches from offline back to online.
+ */
+function reloadMissedMessages() {
   for (const channel of channels.value) channel.history.loaded = false
   if (activeChannel.value) void loadLatestMessages(activeChannel.value)
+}
+
+/** Changes the user's status here and on the server. */
+async function setStatus(status: UserStatus) {
+  await updateStatus(status)
+  applyOwnStatus(status)
+}
+
+function applyOwnStatus(status: UserStatus) {
+  const wasOffline = userStatus.value === 0
+  userStatus.value = status
+  // The server sends no messages to offline users, so fetch what was missed.
+  if (wasOffline && status !== 0) {
+    void refreshChannels()
+    reloadMissedMessages()
+  }
+}
+
+/** `user:status` - someone in a shared channel (or this user in another tab) changed status. */
+function onUserStatus({ nickname, status }: { nickname: string; status: UserStatus }) {
+  for (const channel of channels.value) {
+    const member = channel.people.find((person) => person.nickname === nickname)
+    if (member) member.status = status
+  }
+  if (nickname === me.value) applyOwnStatus(status)
 }
 
 function onConnectError(error: Error) {
@@ -292,8 +321,11 @@ function onChannelRevoked({ channelId }: { channelId: number }) {
 }
 
 function start() {
-  me.value = getStoredUser()?.nickname ?? ''
-  socket.on('connect', onConnect)
+  const user = getStoredUser()
+  me.value = user?.nickname ?? ''
+  userStatus.value = user?.status ?? 1
+  socket.on('connect', reloadMissedMessages)
+  socket.on('user:status', onUserStatus)
   socket.on('connect_error', onConnectError)
   socket.on('message:created', receiveMessage)
   socket.on('channel:revoked', onChannelRevoked)
@@ -307,7 +339,8 @@ function start() {
 function stop() {
   clearInterval(syncTimer)
   document.removeEventListener('visibilitychange', onVisibilityChange)
-  socket.off('connect', onConnect)
+  socket.off('connect', reloadMissedMessages)
+  socket.off('user:status', onUserStatus)
   socket.off('connect_error', onConnectError)
   socket.off('message:created', receiveMessage)
   socket.off('channel:revoked', onChannelRevoked)
@@ -335,6 +368,7 @@ export function useChannel() {
     isOwner,
     me,
     userStatus,
+    setStatus,
     notificationsDirectOnly,
     commandError,
     showChannelInfo,
