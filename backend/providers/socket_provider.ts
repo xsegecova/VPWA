@@ -14,6 +14,7 @@ type Reply = (result: { ok: boolean; error?: string; [key: string]: unknown }) =
 
 type HistoryRequest = { channelId?: unknown; beforeId?: unknown } | undefined
 type SendRequest = { channelId?: unknown; text?: unknown } | undefined
+type TypingRequest = { channelId?: unknown; text?: unknown } | undefined
 
 /**
  * Starts socket.io on the same port as the HTTP server.
@@ -26,6 +27,7 @@ type SendRequest = { channelId?: unknown; text?: unknown } | undefined
  * Events from the client:
  *   messages:list   one page of a channel's history
  *   message:send    save a message and send it to every channel member
+ *   typing          the text a user is typing, passed on to the other members
  */
 export default class SocketProvider {
   private io?: Server
@@ -69,6 +71,24 @@ export default class SocketProvider {
           error: error instanceof RequestException ? error.message : fallbackError,
         })
       }
+    }
+
+    /**
+     * Ids of the channel's members who should get live events:
+     * not offline (status 0) and not banned.
+     */
+    async function onlineMemberIds(channelId: number): Promise<number[]> {
+      const rows = await db
+        .from('channel_members')
+        .join('users', 'users.id', 'channel_members.user_id')
+        .where('channel_members.channel_id', channelId)
+        .whereNot('users.status', 0)
+        .whereNotIn(
+          'channel_members.user_id',
+          db.from('channel_bans').where('channel_id', channelId).select('user_id')
+        )
+        .select('channel_members.user_id')
+      return rows.map((row) => row.user_id)
     }
 
     /** messages:list - newest page first; pass beforeId to get older pages. */
@@ -139,17 +159,8 @@ export default class SocketProvider {
       // another channel get it too (unread badge, notifications).
       // Offline users (status 0) get nothing; their app reloads the
       // messages when they switch back online.
-      const members = await db
-        .from('channel_members')
-        .join('users', 'users.id', 'channel_members.user_id')
-        .where('channel_members.channel_id', channelId)
-        .whereNot('users.status', 0)
-        .whereNotIn(
-          'channel_members.user_id',
-          db.from('channel_bans').where('channel_id', channelId).select('user_id')
-        )
-        .select('channel_members.user_id')
-      io.to(members.map((member) => `user:${member.user_id}`)).emit('message:created', {
+      const recipients = await onlineMemberIds(channelId)
+      socketConnections.emitToUsers(recipients, 'message:created', {
         id: message.id,
         channelId: message.channelId,
         userId: message.userId,
@@ -160,6 +171,33 @@ export default class SocketProvider {
       })
 
       return {}
+    }
+
+    /**
+     * typing - the text the user has typed but not sent yet.
+     * An empty text means they stopped typing (sent, deleted or left the channel).
+     */
+    async function relayTyping(socket: Socket, data: TypingRequest) {
+      const channelId = requireId(data?.channelId, 'channel')
+      const text = typeof data?.text === 'string' ? data.text.slice(0, MAX_MESSAGE_LENGTH) : ''
+      await requireAccess(db, channelId, socket.data.userId)
+
+      // Remember where the user has an unsent text, so it can be cleared on disconnect.
+      if (text) socket.data.typingIn.add(channelId)
+      else socket.data.typingIn.delete(channelId)
+
+      await sendDraft(socket, channelId, text)
+    }
+
+    /** Sends the user's draft to the other online members of the channel. */
+    async function sendDraft(socket: Socket, channelId: number, text: string) {
+      const members = await onlineMemberIds(channelId)
+      const recipients = members.filter((id) => id !== socket.data.userId)
+      socketConnections.emitToUsers(recipients, 'typing', {
+        channelId,
+        nickname: socket.data.nickname,
+        text,
+      })
     }
 
     // Runs once per new connection, before 'connection'.
@@ -192,6 +230,21 @@ export default class SocketProvider {
       socket.on('message:send', (data: SendRequest, reply: Reply) => {
         if (typeof reply !== 'function') return
         void answer(reply, 'Message could not be sent.', () => sendMessage(socket, data))
+      })
+
+      // Channels where this socket's user has an unsent text.
+      socket.data.typingIn = new Set<number>()
+
+      // No reply: a lost draft does not matter, the next keystroke sends a new one.
+      socket.on('typing', (data: TypingRequest) => {
+        relayTyping(socket, data).catch(() => undefined)
+      })
+
+      // Closing the tab or logging out ends the user's drafts for everyone else.
+      socket.on('disconnect', () => {
+        for (const channelId of socket.data.typingIn) {
+          sendDraft(socket, channelId, '').catch(() => undefined)
+        }
       })
     })
   }

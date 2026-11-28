@@ -40,3 +40,10 @@ export type Channel = {
   messages: ApiMessage[]
   history: MessageHistory
 }
+
+/** Text a member is typing but has not sent yet ("X is typing..."). */
+export type Draft = {
+  channelId: number
+  nickname: string
+  text: string
+}

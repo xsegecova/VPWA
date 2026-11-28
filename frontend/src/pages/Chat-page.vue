@@ -52,6 +52,29 @@
           />
         </q-infinite-scroll>
       </div>
+
+      <div v-if="typing.length > 0" class="q-px-md q-pb-sm text-caption text-grey">
+        <q-btn
+          v-for="draft in typing"
+          :key="draft.nickname"
+          flat
+          dense
+          no-caps
+          size="sm"
+          color="accent"
+          :label="draft.nickname"
+          @click="toggleDraft(draft.nickname)"
+        >
+          <q-tooltip>Show what {{ draft.nickname }} is typing</q-tooltip>
+        </q-btn>
+        {{ typing.length === 1 ? 'is' : 'are' }} typing…
+        <div
+          v-if="shownDraft"
+          class="q-mt-xs q-pa-sm rounded-borders bg-grey-9 text-white text-body2"
+        >
+          <b>{{ shownDraft.nickname }}:</b> {{ shownDraft.text }}
+        </div>
+      </div>
     </template>
 
     <q-dialog v-model="showChannelInfo">
@@ -100,7 +123,7 @@
 </template>
 
 <script setup lang="ts">
-import { nextTick, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { useQuasar, type QInfiniteScroll } from 'quasar'
 import { errorMessage } from '@/services/api'
 import type { ApiMessage } from '@/services/messages'
@@ -117,11 +140,22 @@ const {
   loadLatestMessages,
   loadOlderMessages,
   leave,
+  typingInActiveChannel: typing,
 } = useChannel()
 
 const scroller = ref<HTMLDivElement | null>(null)
 const infiniteScroll = ref<QInfiniteScroll | null>(null)
 const nearBottom = ref(true)
+
+// The member whose unsent text is shown under "is typing…" (null = none).
+const shownDraftOf = ref<string | null>(null)
+const shownDraft = computed(
+  () => typing.value.find((draft) => draft.nickname === shownDraftOf.value) ?? null,
+)
+
+function toggleDraft(nickname: string) {
+  shownDraftOf.value = shownDraftOf.value === nickname ? null : nickname
+}
 
 const fillScreen = (offset: number) => ({ height: `calc(100vh - ${offset}px)` })
 
@@ -151,6 +185,7 @@ watch(
   () => channel.value?.id,
   () => {
     nearBottom.value = true
+    shownDraftOf.value = null
     scrollToBottom()
   },
 )

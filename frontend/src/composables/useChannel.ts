@@ -1,10 +1,15 @@
 import { computed, ref, watch } from 'vue'
-import type { Channel, UserStatus } from '@/types'
+import type { Channel, Draft, UserStatus } from '@/types'
 import { errorMessage } from '@/services/api'
 import { getStoredUser, logout as apiLogout, updateStatus } from '@/services/auth'
 import * as channelsApi from '@/services/channels'
 import * as invitesApi from '@/services/invites'
-import { fetchMessageHistory, sendChannelMessage, type ApiMessage } from '@/services/messages'
+import {
+  fetchMessageHistory,
+  sendChannelMessage,
+  sendTyping,
+  type ApiMessage,
+} from '@/services/messages'
 import { socket } from '@/services/socket'
 import { messageMentionsUser } from '@/utils/mentions'
 
@@ -20,6 +25,10 @@ const userStatus = ref<UserStatus>(1)
 const notificationsDirectOnly = ref(false)
 const commandError = ref('')
 const showChannelInfo = ref(false)
+// What other members are typing right now, in all of the user's channels.
+const drafts = ref<Draft[]>([])
+// The channel where this user's own unsent text is being shown to others.
+let myDraftChannelId: number | null = null
 
 // Every refreshChannels() call takes the next number. Its answer is used only if the
 // number is still the latest, so a slow, old answer can never bring back a channel
@@ -31,6 +40,9 @@ const activeChannel = computed(
   () => channels.value.find((channel) => channel.id === activeChannelId.value) ?? null,
 )
 const isOwner = computed(() => activeChannel.value?.owner === me.value)
+const typingInActiveChannel = computed(() =>
+  drafts.value.filter((draft) => draft.channelId === activeChannelId.value),
+)
 const sortedChannels = computed(() =>
   [...channels.value].sort((a, b) => activityTime(b) - activityTime(a) || b.id - a.id),
 )
@@ -173,6 +185,7 @@ async function markRead() {
 function receiveMessage(message: ApiMessage) {
   const channel = findChannel(message.channelId)
   if (!channel || channel.messages.some((m) => m.id === message.id)) return
+  removeDraft(message.channelId, message.nickname)
   channel.messages.push(message)
   channel.lastMessageAt = message.createdAt
   if (channel.id === activeChannelId.value) void markRead()
@@ -201,6 +214,7 @@ function showNotification(channel: Channel, message: ApiMessage) {
 
 function removeChannel(channelId: number) {
   refreshSeq++
+  drafts.value = drafts.value.filter((draft) => draft.channelId !== channelId)
   channels.value = channels.value.filter((channel) => channel.id !== channelId)
   invites.value = invites.value.filter((invite) => invite.channelId !== channelId)
   if (activeChannelId.value === channelId) {
@@ -267,6 +281,7 @@ async function answerInvite(invite: invitesApi.ApiInvite, accept: boolean) {
 
 watch(activeChannelId, () => {
   showChannelInfo.value = false
+  endMyDraft()
   const channel = activeChannel.value
   if (channel && !channel.history.loaded) void loadLatestMessages(channel)
   void markRead()
@@ -296,6 +311,7 @@ async function setStatus(status: UserStatus) {
 function applyOwnStatus(status: UserStatus) {
   const wasOffline = userStatus.value === 0
   userStatus.value = status
+  if (status === 0) endMyDraft()
   // The server sends no messages to offline users, so fetch what was missed.
   if (wasOffline && status !== 0) {
     void refreshChannels()
@@ -316,6 +332,37 @@ function onConnectError(error: Error) {
   commandError.value = error.message
 }
 
+/** `typing` - another member's unsent text changed ('' = they stopped typing). */
+function onTyping(draft: Draft) {
+  if (!draft.text) return removeDraft(draft.channelId, draft.nickname)
+  const existing = drafts.value.find(
+    (item) => item.channelId === draft.channelId && item.nickname === draft.nickname,
+  )
+  if (existing) existing.text = draft.text
+  else drafts.value.push(draft)
+}
+
+function removeDraft(channelId: number, nickname: string) {
+  drafts.value = drafts.value.filter(
+    (draft) => !(draft.channelId === channelId && draft.nickname === nickname),
+  )
+}
+
+/** Shows the user's unsent text to the other members of the open channel. */
+function shareDraft(text: string) {
+  const channelId = activeChannelId.value
+  if (!text || channelId === null || userStatus.value === 0) return endMyDraft()
+  if (myDraftChannelId !== channelId) endMyDraft()
+  sendTyping(channelId, text)
+  myDraftChannelId = channelId
+}
+
+/** Tells the others that the user stopped typing. */
+function endMyDraft() {
+  if (myDraftChannelId !== null) sendTyping(myDraftChannelId, '')
+  myDraftChannelId = null
+}
+
 function onChannelRevoked({ channelId }: { channelId: number }) {
   removeChannel(channelId)
 }
@@ -326,6 +373,7 @@ function start() {
   userStatus.value = user?.status ?? 1
   socket.on('connect', reloadMissedMessages)
   socket.on('user:status', onUserStatus)
+  socket.on('typing', onTyping)
   socket.on('connect_error', onConnectError)
   socket.on('message:created', receiveMessage)
   socket.on('channel:revoked', onChannelRevoked)
@@ -341,10 +389,13 @@ function stop() {
   document.removeEventListener('visibilitychange', onVisibilityChange)
   socket.off('connect', reloadMissedMessages)
   socket.off('user:status', onUserStatus)
+  socket.off('typing', onTyping)
   socket.off('connect_error', onConnectError)
   socket.off('message:created', receiveMessage)
   socket.off('channel:revoked', onChannelRevoked)
   socket.disconnect()
+  drafts.value = []
+  myDraftChannelId = null
 }
 
 async function logout() {
@@ -372,6 +423,8 @@ export function useChannel() {
     notificationsDirectOnly,
     commandError,
     showChannelInfo,
+    typingInActiveChannel,
+    shareDraft,
     isUnread,
     hasMention,
     loadLatestMessages,

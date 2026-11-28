@@ -75,6 +75,17 @@ export function useTerminal() {
     selected.value = 0
   })
 
+  // Others see what is being typed ("X is typing..."). To keep traffic low the
+  // text is sent at most every 300 ms. A /command is private, so it is not shown.
+  let draftTimer: ReturnType<typeof setTimeout> | undefined
+  watch(text, () => {
+    if (draftTimer) return
+    draftTimer = setTimeout(() => {
+      draftTimer = undefined
+      chat.shareDraft(text.value.startsWith('/') ? '' : text.value.trim())
+    }, 300)
+  })
+
   function usage(syntax: string) {
     return new Error(`Usage: ${syntax}`)
   }
