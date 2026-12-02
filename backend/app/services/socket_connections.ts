@@ -25,9 +25,17 @@ class SocketConnections {
     if (rooms.length > 0) this.server?.to(rooms).emit(event, payload)
   }
 
-  /** Tells the user's open tabs that they can no longer see the channel. */
-  revokeChannelAccess(channelId: number, userId: number) {
-    this.server?.to(`user:${userId}`).emit('channel:revoked', { channelId })
+  /**
+   * Tells these users to reload their channel list and invitations
+   * (someone joined, left, was invited, ...).
+   */
+  channelsChanged(userIds: number[]) {
+    this.emitToUsers(userIds, 'channels:changed', {})
+  }
+
+  /** Tells these users that they can no longer see the channel (removed, banned or deleted). */
+  revokeChannelAccess(channelId: number, userIds: number[]) {
+    this.emitToUsers(userIds, 'channel:revoked', { channelId })
   }
 }
 

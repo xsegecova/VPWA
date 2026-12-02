@@ -2,11 +2,13 @@ import type { HttpContext } from '@adonisjs/core/http'
 import db from '@adonisjs/lucid/services/db'
 import RequestException from '#exceptions/request_exception'
 import { createInviteValidator } from '#validators/invite'
+import socketConnections from '#services/socket_connections'
 import {
   findMembership,
   isActiveMember,
   isBanned,
   lockChannel,
+  memberIds,
   requireId,
 } from '#services/channel_access'
 
@@ -58,7 +60,7 @@ export default class InvitesController {
     const channelId = requireId(params.id, 'channel')
     const { nickname } = await request.validateUsing(createInviteValidator)
 
-    await db.transaction(async (trx) => {
+    const receiverId = await db.transaction(async (trx) => {
       const channel = await lockChannel(trx, channelId)
       const isOwner = channel.owner_id === sender.id
 
@@ -97,7 +99,12 @@ export default class InvitesController {
         .insert({ sender_id: sender.id, receiver_id: receiver.id, channel_id: channelId })
         .onConflict(['channel_id', 'receiver_id'])
         .ignore()
+
+      return receiver.id as number
     })
+
+    // The invited user sees the new invitation right away.
+    socketConnections.channelsChanged([receiverId])
 
     return response.noContent()
   }
@@ -142,6 +149,9 @@ export default class InvitesController {
       return { id: locked.id, name: locked.name }
     })
 
+    // Members see the new person in /list; the user's other tabs see the channel.
+    socketConnections.channelsChanged(await memberIds(db, channel.id))
+
     return response.ok({ channel })
   }
 
@@ -161,6 +171,9 @@ export default class InvitesController {
     if (removed.length === 0) {
       throw new RequestException('Invitation does not exist.', { status: 404 })
     }
+
+    // The user's other open tabs drop the invitation too.
+    socketConnections.channelsChanged([user.id])
 
     return response.noContent()
   }

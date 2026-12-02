@@ -8,6 +8,7 @@ import {
   findMembership,
   isBanned,
   lockChannel,
+  memberIds,
   requireAccess,
   requireId,
 } from '#services/channel_access'
@@ -166,6 +167,9 @@ export default class ChannelsController {
       return { channel: existing, created: inserted.length > 0 }
     })
 
+    // Members see the new person in /list; the user's other tabs see the channel.
+    socketConnections.channelsChanged(await memberIds(db, channel.id))
+
     return response.status(created ? 201 : 200).send({ channel })
   }
 
@@ -214,7 +218,8 @@ export default class ChannelsController {
       return target.id as number
     })
 
-    socketConnections.revokeChannelAccess(channelId, targetId)
+    socketConnections.revokeChannelAccess(channelId, [targetId])
+    socketConnections.channelsChanged(await memberIds(db, channelId))
     return response.noContent()
   }
 
@@ -292,7 +297,10 @@ export default class ChannelsController {
       return { targetId: target.id as number, banned: true, votes }
     })
 
-    if (result.banned) socketConnections.revokeChannelAccess(channelId, result.targetId)
+    if (result.banned) {
+      socketConnections.revokeChannelAccess(channelId, [result.targetId])
+      socketConnections.channelsChanged(await memberIds(db, channelId))
+    }
     return response.ok({
       banned: result.banned,
       votes: result.votes,
@@ -308,13 +316,15 @@ export default class ChannelsController {
     const user = auth.getUserOrFail()
     const channelId = requireId(params.id, 'channel')
 
-    await db.transaction(async (trx) => {
+    const { deleted, members } = await db.transaction(async (trx) => {
       const channel = await lockChannel(trx, channelId)
+      // Read the members first: after a delete they are gone.
+      const ids = await memberIds(trx, channelId)
 
       if (channel.owner_id === user.id) {
         // Members, messages and invitations are removed by ON DELETE CASCADE.
         await trx.from('channels').where('id', channelId).delete()
-        return
+        return { deleted: true, members: ids }
       }
 
       const membership = await findMembership(trx, channelId, user.id)
@@ -322,7 +332,16 @@ export default class ChannelsController {
         throw new RequestException('You are not a member of this channel.', { status: 403 })
       }
       await trx.from('channel_members').where('id', membership.id).delete()
+      return { deleted: false, members: ids }
     })
+
+    if (deleted) {
+      // The owner deleted the channel: it disappears for every member at once.
+      socketConnections.revokeChannelAccess(channelId, members)
+    } else {
+      // The others see the new member list; the user's other tabs drop the channel.
+      socketConnections.channelsChanged(members)
+    }
 
     return response.noContent()
   }

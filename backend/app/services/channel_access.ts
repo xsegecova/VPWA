@@ -62,3 +62,9 @@ export async function requireAccess(
   }
   return membership
 }
+
+/** Ids of everyone who is a member of the channel. */
+export async function memberIds(client: QueryClient, channelId: number): Promise<number[]> {
+  const rows = await client.from('channel_members').where('channel_id', channelId).select('user_id')
+  return rows.map((row) => row.user_id)
+}

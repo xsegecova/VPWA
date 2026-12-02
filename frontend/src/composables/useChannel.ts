@@ -40,7 +40,6 @@ let myDraftChannelId: number | null = null
 // number is still the latest, so a slow, old answer can never bring back a channel
 // the user has just left. Removing a channel also moves the number on.
 let refreshSeq = 0
-let syncTimer: ReturnType<typeof setInterval> | undefined
 let sessionVersion = 0
 let running = false
 let sessionToken: string | null = null
@@ -532,6 +531,11 @@ function onChannelRevoked({ channelId }: { channelId: number }) {
   removeChannel(channelId)
 }
 
+/** `channels:changed` - someone joined, left or sent an invitation: reload the list. */
+function onChannelsChanged() {
+  void refreshChannels()
+}
+
 function start() {
   if (running) return
   running = true
@@ -549,10 +553,12 @@ function start() {
   socket.on('connect_error', onConnectError)
   socket.on('message:created', receiveMessage)
   socket.on('channel:revoked', onChannelRevoked)
+  socket.on('channels:changed', onChannelsChanged)
   socket.connect()
   void refreshChannels()
-  // Invites and channel membership changes have no socket events yet.
-  syncTimer = setInterval(() => void refreshChannels(), 3000)
+  // Channel changes arrive as socket events (channels:changed). After a
+  // reconnect or when the tab becomes visible again the list is reloaded,
+  // in case an event was missed meanwhile.
   document.addEventListener('visibilitychange', onVisibilityChange)
 }
 
@@ -560,7 +566,6 @@ function stop() {
   running = false
   sessionVersion++
   refreshSeq++
-  clearInterval(syncTimer)
   document.removeEventListener('visibilitychange', onVisibilityChange)
   socket.off('connect', reloadMissedMessages)
   socket.off('user:status', onUserStatus)
@@ -569,6 +574,7 @@ function stop() {
   socket.off('connect_error', onConnectError)
   socket.off('message:created', receiveMessage)
   socket.off('channel:revoked', onChannelRevoked)
+  socket.off('channels:changed', onChannelsChanged)
   socket.disconnect()
   historyRequests.clear()
   channels.value = []
