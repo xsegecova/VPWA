@@ -7,6 +7,8 @@ export type ScannedRoutes = {
     'auth.new_account.store': { paramsTuple?: []; params?: {} }
     'auth.access_tokens.store': { paramsTuple?: []; params?: {} }
     'profile.profile.show': { paramsTuple?: []; params?: {} }
+    'profile.profile.update_status': { paramsTuple?: []; params?: {} }
+    'profile.profile.update_preferences': { paramsTuple?: []; params?: {} }
     'profile.access_tokens.destroy': { paramsTuple?: []; params?: {} }
     'profile.channels.index': { paramsTuple?: []; params?: {} }
     'profile.channels.store': { paramsTuple?: []; params?: {} }
@@ -39,6 +41,10 @@ export type ScannedRoutes = {
     'profile.profile.show': { paramsTuple?: []; params?: {} }
     'profile.channels.index': { paramsTuple?: []; params?: {} }
     'profile.invites.index': { paramsTuple?: []; params?: {} }
+  }
+  PATCH: {
+    'profile.profile.update_status': { paramsTuple?: []; params?: {} }
+    'profile.profile.update_preferences': { paramsTuple?: []; params?: {} }
   }
   DELETE: {
     'profile.channels.leave': { paramsTuple: [ParamValue]; params: {'id': ParamValue} }

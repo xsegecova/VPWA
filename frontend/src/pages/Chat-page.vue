@@ -1,7 +1,7 @@
 <template>
   <q-page :style-fn="fillScreen" class="column no-wrap">
     <div v-if="!channel" class="col flex flex-center text-grey">
-      Join or create a channel to start chatting.
+      Select, join or create a channel to start chatting.
     </div>
 
     <template v-else>
@@ -202,7 +202,9 @@ watch(
 const loadOlder: NonNullable<QInfiniteScroll['$props']['onLoad']> = async (_index, done) => {
   const current = channel.value
   if (!current) return done(true)
+  const instance = infiniteScroll.value
   const ok = await loadOlderMessages(current)
+  if (channel.value !== current || infiniteScroll.value !== instance) return
   done(!ok || !current.history.hasMore)
 }
 

@@ -41,7 +41,11 @@
                   <q-item-label caption>Show activity only when mentioned</q-item-label>
                 </q-item-section>
                 <q-item-section side>
-                  <q-toggle v-model="notificationsDirectOnly" />
+                  <q-toggle
+                    :model-value="notificationsDirectOnly"
+                    :disable="savingPreference"
+                    @update:model-value="changeNotificationPreference"
+                  />
                 </q-item-section>
               </q-item>
               <q-item clickable @click="enableNotifications">
@@ -91,9 +95,34 @@ import ChatCommandInput from '@/components/ChatCommandInput.vue'
 
 const $q = useQuasar()
 const router = useRouter()
-const { me, userStatus, setStatus, notificationsDirectOnly, start, stop, logout } = useChannel()
+const {
+  me,
+  userStatus,
+  setStatus,
+  notificationsDirectOnly,
+  setNotificationPreference,
+  start,
+  stop,
+  logout,
+} = useChannel()
 
 const drawer = ref(false)
+const savingPreference = ref(false)
+
+async function changeNotificationPreference(value: boolean) {
+  if (savingPreference.value) return
+  savingPreference.value = true
+  try {
+    await setNotificationPreference(value)
+  } catch (error) {
+    $q.notify({
+      type: 'negative',
+      message: errorMessage(error, 'Could not save notification preference'),
+    })
+  } finally {
+    savingPreference.value = false
+  }
+}
 const notificationsAllowed = ref(
   typeof Notification !== 'undefined' && Notification.permission === 'granted',
 )

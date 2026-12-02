@@ -1,7 +1,14 @@
 import { computed, ref, watch } from 'vue'
 import type { Channel, Draft, UserStatus } from '@/types'
-import { errorMessage } from '@/services/api'
-import { getStoredUser, logout as apiLogout, updateStatus } from '@/services/auth'
+import { errorMessage, TOKEN_KEY } from '@/services/api'
+import {
+  getStoredUser,
+  ACTIVE_CHANNEL_KEY,
+  cacheUserSettings,
+  logout as apiLogout,
+  updateStatus,
+  updateNotificationPreference,
+} from '@/services/auth'
 import * as channelsApi from '@/services/channels'
 import * as invitesApi from '@/services/invites'
 import {
@@ -21,7 +28,6 @@ const activeChannelId = ref<number | null>(null)
 const me = ref('')
 // The user's own status; loaded from the server in start().
 const userStatus = ref<UserStatus>(1)
-// TODO: save the notification preference on the server too.
 const notificationsDirectOnly = ref(false)
 const commandError = ref('')
 const showChannelInfo = ref(false)
@@ -35,6 +41,28 @@ let myDraftChannelId: number | null = null
 // the user has just left. Removing a channel also moves the number on.
 let refreshSeq = 0
 let syncTimer: ReturnType<typeof setInterval> | undefined
+let sessionVersion = 0
+let running = false
+let sessionToken: string | null = null
+const historyRequests = new Map<Channel, { beforeId?: number; promise: Promise<boolean> }>()
+const readMarkers = new WeakMap<Channel, { confirmed: number; pending: boolean }>()
+
+function isOnline() {
+  return userStatus.value !== 0
+}
+
+function canMarkRead() {
+  return isOnline() && document.visibilityState !== 'hidden'
+}
+
+function isCurrentChannel(channel: Channel, version: number) {
+  return (
+    running &&
+    version === sessionVersion &&
+    sessionToken === sessionStorage.getItem(TOKEN_KEY) &&
+    findChannel(channel.id) === channel
+  )
+}
 
 const activeChannel = computed(
   () => channels.value.find((channel) => channel.id === activeChannelId.value) ?? null,
@@ -55,13 +83,35 @@ function findChannel(id: number) {
   return channels.value.find((channel) => channel.id === id)
 }
 
+/** Restore only this account's explicit selection, never the channel at the top of the list. */
+function savedChannelId(userId: number | undefined): number | null {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(ACTIVE_CHANNEL_KEY) ?? 'null')
+    return saved?.userId === userId && Number.isSafeInteger(saved?.channelId) && saved.channelId > 0
+      ? saved.channelId
+      : null
+  } catch {
+    return null
+  }
+}
+
+watch(
+  activeChannelId,
+  (channelId) => {
+    const user = getStoredUser()
+    if (running && user) {
+      sessionStorage.setItem(ACTIVE_CHANNEL_KEY, JSON.stringify({ userId: user.id, channelId }))
+    }
+  },
+  { flush: 'sync' },
+)
+
 function isUnread(channel: Channel) {
-  const last = channel.messages.at(-1)
   return (
     channel.id !== activeChannelId.value &&
-    !!last &&
-    last.nickname !== me.value &&
-    last.id > channel.lastReadMessageId
+    channel.messages.some(
+      (message) => message.nickname !== me.value && message.id > channel.lastReadMessageId,
+    )
   )
 }
 
@@ -77,27 +127,47 @@ function hasMention(channel: Channel) {
   )
 }
 
-async function refreshChannels() {
+async function refreshChannels(loadMissing = true) {
   const seq = ++refreshSeq
+  const version = sessionVersion
   try {
     const [serverChannels, serverInvites] = await Promise.all([
       channelsApi.fetchChannels(),
       invitesApi.fetchInvites(),
     ])
-    if (seq !== refreshSeq) return
+    if (
+      seq !== refreshSeq ||
+      !running ||
+      version !== sessionVersion ||
+      sessionToken !== sessionStorage.getItem(TOKEN_KEY)
+    )
+      return false
     channels.value = serverChannels.map((channel) => {
       const cached = findChannel(channel.id)
-      return {
+      const details = {
         id: channel.id,
         name: channel.name,
         isPrivate: channel.isPrivate,
         owner: channel.owner.nickname,
         people: channel.people,
         joinedAt: channel.joinedAt,
-        lastMessageAt: channel.lastMessageAt,
+        lastMessageAt:
+          (Date.parse(cached?.lastMessageAt ?? '') || 0) >
+          (Date.parse(channel.lastMessageAt ?? '') || 0)
+            ? cached!.lastMessageAt
+            : channel.lastMessageAt,
         lastReadMessageId: Math.max(channel.lastReadMessageId, cached?.lastReadMessageId ?? 0),
-        messages: cached?.messages ?? [],
-        history: cached?.history ?? {
+      }
+      // Keep the same object: an in-flight history request must update the visible channel.
+      if (cached) {
+        const marker = readMarkers.get(cached)
+        if (marker) marker.confirmed = Math.max(marker.confirmed, channel.lastReadMessageId)
+        return Object.assign(cached, details)
+      }
+      return {
+        ...details,
+        messages: [],
+        history: {
           loaded: false,
           loading: false,
           hasMore: false,
@@ -107,10 +177,35 @@ async function refreshChannels() {
       }
     })
     invites.value = serverInvites
-    if (!activeChannel.value) activeChannelId.value = sortedChannels.value[0]?.id ?? null
+    if (!activeChannel.value) activeChannelId.value = null
+    for (const channel of channels.value) void persistReadMarker(channel)
+    if (loadMissing && socket.connected && userStatus.value !== 0) {
+      void loadChannelPages(channels.value.filter((channel) => !channel.history.loaded))
+    }
+    void markRead()
+    return true
   } catch (error) {
-    if (seq === refreshSeq) commandError.value = errorMessage(error, 'Could not load channels')
+    if (seq === refreshSeq && running && version === sessionVersion) {
+      commandError.value = errorMessage(error, 'Could not load channels')
+    }
+    return false
   }
+}
+
+/** Load a bounded latest page for every channel, without flooding the socket with requests. */
+async function loadChannelPages(list: Channel[]) {
+  const version = sessionVersion
+  const queue = [...list].sort(
+    (a, b) => Number(b.id === activeChannelId.value) - Number(a.id === activeChannelId.value),
+  )
+  await Promise.all(
+    Array.from({ length: Math.min(4, queue.length) }, async () => {
+      while (queue.length && running && version === sessionVersion && userStatus.value !== 0) {
+        const channel = queue.shift()!
+        await loadLatestMessages(channel)
+      }
+    }),
+  )
 }
 
 /** Messages without duplicates, oldest first. */
@@ -132,13 +227,32 @@ async function loadOlderMessages(channel: Channel) {
 }
 
 /** Shared by the two functions above. Resolves to false when loading failed. */
-async function loadMessagePage(channel: Channel, beforeId: number | undefined) {
+function loadMessagePage(channel: Channel, beforeId: number | undefined): Promise<boolean> {
+  if (!isCurrentChannel(channel, sessionVersion) || !socket.connected || userStatus.value === 0) {
+    return Promise.resolve(false)
+  }
+  const pending = historyRequests.get(channel)
+  if (pending) {
+    if (beforeId !== undefined || pending.beforeId === undefined) return pending.promise
+    // A reconnect/latest-page refresh waits for an older-page request instead of being lost.
+    return pending.promise.then(() => loadLatestMessages(channel))
+  }
+  const promise = fetchMessagePage(channel, beforeId, sessionVersion).finally(() => {
+    if (historyRequests.get(channel)?.promise === promise) historyRequests.delete(channel)
+  })
+  historyRequests.set(channel, { beforeId, promise })
+  return promise
+}
+
+async function fetchMessagePage(channel: Channel, beforeId: number | undefined, version: number) {
   const history = channel.history
-  if (history.loading) return true
+  // Remount reverse scrolling for a fresh latest page, including after offline/reconnect.
+  if (beforeId === undefined) history.loaded = false
   history.loading = true
   history.error = ''
   try {
     const page = await fetchMessageHistory(channel.id, beforeId)
+    if (!isCurrentChannel(channel, version) || userStatus.value === 0) return false
     if (beforeId === undefined) {
       // The newest page replaces the cache. Only live messages that are
       // newer than the page are kept, so no gap can appear in the history.
@@ -153,11 +267,12 @@ async function loadMessagePage(channel: Channel, beforeId: number | undefined) {
     history.loaded = true
     return true
   } catch (error) {
-    history.error = errorMessage(error, 'Could not load messages')
+    if (isCurrentChannel(channel, version))
+      history.error = errorMessage(error, 'Could not load messages')
     return false
   } finally {
     history.loading = false
-    if (channel.id === activeChannelId.value) void markRead()
+    if (isCurrentChannel(channel, version) && channel.id === activeChannelId.value) void markRead()
   }
 }
 
@@ -168,21 +283,51 @@ async function markRead() {
     !channel ||
     !lastId ||
     !channel.history.loaded ||
-    document.visibilityState === 'hidden' ||
-    lastId <= channel.lastReadMessageId
+    !canMarkRead() ||
+    !isCurrentChannel(channel, sessionVersion)
   ) {
     return
   }
-  channel.lastReadMessageId = lastId
+  const marker = readMarkers.get(channel) ?? {
+    confirmed: channel.lastReadMessageId,
+    pending: false,
+  }
+  readMarkers.set(channel, marker)
+  channel.lastReadMessageId = Math.max(channel.lastReadMessageId, lastId)
+  await persistReadMarker(channel)
+}
+
+/** Retry previously read messages even when the user has since opened another channel. */
+async function persistReadMarker(channel: Channel) {
+  const marker = readMarkers.get(channel)
+  if (!marker || marker.pending || marker.confirmed >= channel.lastReadMessageId || !isOnline())
+    return
+  const version = sessionVersion
+  if (!isCurrentChannel(channel, version)) return
+  marker.pending = true
   try {
-    const confirmed = await channelsApi.markChannelRead(channel.id, lastId)
-    channel.lastReadMessageId = Math.max(channel.lastReadMessageId, confirmed)
+    while (
+      isCurrentChannel(channel, version) &&
+      isOnline() &&
+      marker.confirmed < channel.lastReadMessageId
+    ) {
+      const target = channel.lastReadMessageId
+      const confirmed = await channelsApi.markChannelRead(channel.id, target)
+      if (!isCurrentChannel(channel, version)) return
+      marker.confirmed = Math.max(marker.confirmed, confirmed)
+      channel.lastReadMessageId = Math.max(channel.lastReadMessageId, confirmed)
+      if (confirmed < target) return
+    }
   } catch {
-    // The badge stays cleared; the next read marker covers this message too.
+    // Keep the badge cleared locally, but retry persistence on the next refresh/focus.
+  } finally {
+    marker.pending = false
   }
 }
 
 function receiveMessage(message: ApiMessage) {
+  if (!running || userStatus.value === 0 || sessionToken !== sessionStorage.getItem(TOKEN_KEY))
+    return
   const channel = findChannel(message.channelId)
   if (!channel || channel.messages.some((m) => m.id === message.id)) return
   removeDraft(message.channelId, message.nickname)
@@ -218,7 +363,7 @@ function removeChannel(channelId: number) {
   channels.value = channels.value.filter((channel) => channel.id !== channelId)
   invites.value = invites.value.filter((invite) => invite.channelId !== channelId)
   if (activeChannelId.value === channelId) {
-    activeChannelId.value = sortedChannels.value[0]?.id ?? null
+    activeChannelId.value = null
   }
 }
 
@@ -283,7 +428,7 @@ watch(activeChannelId, () => {
   showChannelInfo.value = false
   endMyDraft()
   const channel = activeChannel.value
-  if (channel && !channel.history.loaded) void loadLatestMessages(channel)
+  if (channel && !channel.history.loaded && userStatus.value !== 0) void loadLatestMessages(channel)
   void markRead()
 })
 
@@ -297,26 +442,46 @@ function onVisibilityChange() {
  * Reloads messages that may have been missed: after the socket reconnects,
  * and when the user switches from offline back to online.
  */
-function reloadMissedMessages() {
-  for (const channel of channels.value) channel.history.loaded = false
-  if (activeChannel.value) void loadLatestMessages(activeChannel.value)
+async function reloadMissedMessages() {
+  const version = sessionVersion
+  if (!running || userStatus.value === 0) return
+  await refreshChannels(false)
+  if (running && version === sessionVersion && isOnline()) {
+    await loadChannelPages(channels.value)
+  }
 }
 
 /** Changes the user's status here and on the server. */
 async function setStatus(status: UserStatus) {
+  const version = sessionVersion
   await updateStatus(status)
-  applyOwnStatus(status)
+  if (running && version === sessionVersion) applyOwnStatus(status)
 }
 
 function applyOwnStatus(status: UserStatus) {
   const wasOffline = userStatus.value === 0
   userStatus.value = status
+  cacheUserSettings({ status })
   if (status === 0) endMyDraft()
   // The server sends no messages to offline users, so fetch what was missed.
   if (wasOffline && status !== 0) {
-    void refreshChannels()
-    reloadMissedMessages()
+    void reloadMissedMessages()
   }
+}
+
+async function setNotificationPreference(directOnly: boolean) {
+  const version = sessionVersion
+  await updateNotificationPreference(directOnly)
+  if (running && version === sessionVersion) notificationsDirectOnly.value = directOnly
+}
+
+function onPreferences({
+  notificationsDirectOnly: directOnly,
+}: {
+  notificationsDirectOnly: boolean
+}) {
+  notificationsDirectOnly.value = directOnly
+  cacheUserSettings({ notificationsDirectOnly: directOnly })
 }
 
 /** `user:status` - someone in a shared channel (or this user in another tab) changed status. */
@@ -368,11 +533,18 @@ function onChannelRevoked({ channelId }: { channelId: number }) {
 }
 
 function start() {
+  if (running) return
+  running = true
+  sessionVersion++
+  sessionToken = sessionStorage.getItem(TOKEN_KEY)
   const user = getStoredUser()
   me.value = user?.nickname ?? ''
+  activeChannelId.value = savedChannelId(user?.id)
   userStatus.value = user?.status ?? 1
+  notificationsDirectOnly.value = user?.notificationsDirectOnly ?? false
   socket.on('connect', reloadMissedMessages)
   socket.on('user:status', onUserStatus)
+  socket.on('user:preferences', onPreferences)
   socket.on('typing', onTyping)
   socket.on('connect_error', onConnectError)
   socket.on('message:created', receiveMessage)
@@ -385,15 +557,23 @@ function start() {
 }
 
 function stop() {
+  running = false
+  sessionVersion++
+  refreshSeq++
   clearInterval(syncTimer)
   document.removeEventListener('visibilitychange', onVisibilityChange)
   socket.off('connect', reloadMissedMessages)
   socket.off('user:status', onUserStatus)
+  socket.off('user:preferences', onPreferences)
   socket.off('typing', onTyping)
   socket.off('connect_error', onConnectError)
   socket.off('message:created', receiveMessage)
   socket.off('channel:revoked', onChannelRevoked)
   socket.disconnect()
+  historyRequests.clear()
+  channels.value = []
+  invites.value = []
+  activeChannelId.value = null
   drafts.value = []
   myDraftChannelId = null
 }
@@ -421,6 +601,7 @@ export function useChannel() {
     userStatus,
     setStatus,
     notificationsDirectOnly,
+    setNotificationPreference,
     commandError,
     showChannelInfo,
     typingInActiveChannel,

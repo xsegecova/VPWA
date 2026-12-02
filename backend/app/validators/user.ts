@@ -39,3 +39,7 @@ export const loginValidator = vine.create({
 export const statusValidator = vine.create({
   status: vine.enum([0, 1, 2] as const),
 })
+
+export const notificationPreferencesValidator = vine.create({
+  notificationsDirectOnly: vine.boolean(),
+})

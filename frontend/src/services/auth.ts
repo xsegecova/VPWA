@@ -25,10 +25,12 @@ type AuthResult = { user: AuthUser; token: string }
 type Envelope<T> = { data: T }
 
 const USER_KEY = 'serpent-auth-user'
+export const ACTIVE_CHANNEL_KEY = 'serpent-active-channel'
 
 export function clearSession() {
   sessionStorage.removeItem(TOKEN_KEY)
   sessionStorage.removeItem(USER_KEY)
+  sessionStorage.removeItem(ACTIVE_CHANNEL_KEY)
 }
 
 export function hasAccessToken() {
@@ -38,6 +40,13 @@ export function hasAccessToken() {
 export function getStoredUser(): AuthUser | null {
   const saved = sessionStorage.getItem(USER_KEY)
   return saved ? (JSON.parse(saved) as AuthUser) : null
+}
+
+export function cacheUserSettings(
+  settings: Partial<Pick<AuthUser, 'status' | 'notificationsDirectOnly'>>,
+) {
+  const user = getStoredUser()
+  if (user) sessionStorage.setItem(USER_KEY, JSON.stringify({ ...user, ...settings }))
 }
 
 function saveSession({ user, token }: AuthResult) {
@@ -82,7 +91,16 @@ export async function logout() {
 
 /** Saves the user's status on the server: 0 = offline, 1 = online, 2 = do not disturb. */
 export async function updateStatus(status: AuthUser['status']) {
+  const token = sessionStorage.getItem(TOKEN_KEY)
   await apiRequest('/account/status', { method: 'PATCH', body: JSON.stringify({ status }) })
-  const user = getStoredUser()
-  if (user) sessionStorage.setItem(USER_KEY, JSON.stringify({ ...user, status }))
+  if (token === sessionStorage.getItem(TOKEN_KEY)) cacheUserSettings({ status })
+}
+
+export async function updateNotificationPreference(notificationsDirectOnly: boolean) {
+  const token = sessionStorage.getItem(TOKEN_KEY)
+  await apiRequest('/account/preferences', {
+    method: 'PATCH',
+    body: JSON.stringify({ notificationsDirectOnly }),
+  })
+  if (token === sessionStorage.getItem(TOKEN_KEY)) cacheUserSettings({ notificationsDirectOnly })
 }

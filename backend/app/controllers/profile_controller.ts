@@ -1,7 +1,7 @@
 import UserTransformer from '#transformers/user_transformer'
 import type { HttpContext } from '@adonisjs/core/http'
 import db from '@adonisjs/lucid/services/db'
-import { statusValidator } from '#validators/user'
+import { notificationPreferencesValidator, statusValidator } from '#validators/user'
 import socketConnections from '#services/socket_connections'
 
 export default class ProfileController {
@@ -11,6 +11,18 @@ export default class ProfileController {
    */
   async show({ auth, serialize }: HttpContext) {
     return serialize(UserTransformer.transform(auth.getUserOrFail()))
+  }
+
+  /** PATCH /account/preferences - persist settings and update the user's other tabs. */
+  async updatePreferences({ auth, request, response }: HttpContext) {
+    const user = auth.getUserOrFail()
+    const { notificationsDirectOnly } = await request.validateUsing(
+      notificationPreferencesValidator
+    )
+    user.notificationsDirectOnly = notificationsDirectOnly
+    await user.save()
+    socketConnections.emitToUsers([user.id], 'user:preferences', { notificationsDirectOnly })
+    return response.ok({ notificationsDirectOnly })
   }
 
   /**

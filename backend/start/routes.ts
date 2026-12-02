@@ -31,6 +31,7 @@ router
       .group(() => {
         router.get('profile', [controllers.Profile, 'show'])
         router.patch('status', [controllers.Profile, 'updateStatus'])
+        router.patch('preferences', [controllers.Profile, 'updatePreferences'])
         router.post('logout', [controllers.AccessTokens, 'destroy'])
 
         router.get('channels', [ChannelsController, 'index'])

@@ -26,6 +26,18 @@ const routes = {
     tokens: [[0,"api"],[0,"v1"],[0,"account"],[0,"profile"]],
     types: placeholder as Registry['profile.profile.show']['types'],
   },
+  'profile.profile.update_status': {
+    methods: ["PATCH"],
+    pattern: '/api/v1/account/status',
+    tokens: [[0,"api"],[0,"v1"],[0,"account"],[0,"status"]],
+    types: placeholder as Registry['profile.profile.update_status']['types'],
+  },
+  'profile.profile.update_preferences': {
+    methods: ["PATCH"],
+    pattern: '/api/v1/account/preferences',
+    tokens: [[0,"api"],[0,"v1"],[0,"account"],[0,"preferences"]],
+    types: placeholder as Registry['profile.profile.update_preferences']['types'],
+  },
   'profile.access_tokens.destroy': {
     methods: ["POST"],
     pattern: '/api/v1/account/logout',
