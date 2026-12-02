@@ -56,7 +56,11 @@ export default defineConfig({
     {
       file: () => import('#providers/socket_provider'),
       environment: ['web'],
-    }
+    },
+    {
+      file: () => import('#providers/channel_cleanup_provider'),
+      environment: ['web'],
+    },
   ],
 
   /*
