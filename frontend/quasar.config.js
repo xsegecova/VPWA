@@ -3,7 +3,7 @@
 
 import { defineConfig } from '#q-app'
 
-export default defineConfig((/* ctx */) => {
+export default defineConfig((ctx) => {
   return {
     // https://v2.quasar.dev/quasar-cli-vite/prefetch-feature
     // preFetch: true,
@@ -11,7 +11,7 @@ export default defineConfig((/* ctx */) => {
     // app boot file (/src/boot)
     // --> boot files are part of "main.js"
     // https://v2.quasar.dev/quasar-cli-vite/boot-files
-    boot: [],
+    boot: ctx.mode.pwa ? ['pwa'] : [],
 
     // https://v2.quasar.dev/quasar-cli-vite/quasar-config-file#css
     css: [],
@@ -171,7 +171,20 @@ export default defineConfig((/* ctx */) => {
 
     // https://v2.quasar.dev/quasar-cli-vite/developing-pwa/configuring-pwa
     pwa: {
-      workboxMode: 'GenerateSW', // 'GenerateSW' or 'InjectManifest'
+      workboxMode: 'GenerateSW',
+      injectPWAMetaTags: false, // Serpent metadata and touch icon are defined in index.html.
+      // Quasar / Workbox configuration: https://quasar.dev/quasar-cli-vite/developing-pwa/configuring-pwa/
+      extendPWAGenerateSWOptions(options) {
+        // Cache the application shell only; authenticated API responses and sockets stay on the network.
+        options.globPatterns = ['**/*.{html,js,css,woff,woff2,ttf,png,ico,svg,json}']
+        options.globIgnores = ['**/sw.js', '**/workbox-*', '**/*.map', '**/diagram.txt']
+        options.navigateFallbackDenylist = [/^\/api(?:\/|$)/, /^\/socket\.io(?:\/|$)/, /\/sw\.js$/]
+        options.runtimeCaching = []
+        options.cleanupOutdatedCaches = true
+        options.clientsClaim = true
+        // Let the user apply an update instead of reloading while they are writing a message.
+        options.skipWaiting = false
+      },
       // swFilename: 'sw.js',
       // manifestFilename: 'manifest.json',
       // extendPWAManifestJson (json) {},
