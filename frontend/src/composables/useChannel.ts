@@ -43,6 +43,7 @@ let refreshSeq = 0
 let sessionVersion = 0
 let running = false
 let sessionToken: string | null = null
+let connectionError: string | null = null
 const historyRequests = new Map<Channel, { beforeId?: number; promise: Promise<boolean> }>()
 const readMarkers = new WeakMap<Channel, { confirmed: number; pending: boolean }>()
 
@@ -492,7 +493,14 @@ function onUserStatus({ nickname, status }: { nickname: string; status: UserStat
   if (nickname === me.value) applyOwnStatus(status)
 }
 
+function onConnect() {
+  if (commandError.value === connectionError) commandError.value = ''
+  connectionError = null
+  void reloadMissedMessages()
+}
+
 function onConnectError(error: Error) {
+  connectionError = error.message
   commandError.value = error.message
 }
 
@@ -546,7 +554,7 @@ function start() {
   activeChannelId.value = savedChannelId(user?.id)
   userStatus.value = user?.status ?? 1
   notificationsDirectOnly.value = user?.notificationsDirectOnly ?? false
-  socket.on('connect', reloadMissedMessages)
+  socket.on('connect', onConnect)
   socket.on('user:status', onUserStatus)
   socket.on('user:preferences', onPreferences)
   socket.on('typing', onTyping)
@@ -567,7 +575,7 @@ function stop() {
   sessionVersion++
   refreshSeq++
   document.removeEventListener('visibilitychange', onVisibilityChange)
-  socket.off('connect', reloadMissedMessages)
+  socket.off('connect', onConnect)
   socket.off('user:status', onUserStatus)
   socket.off('user:preferences', onPreferences)
   socket.off('typing', onTyping)
@@ -576,6 +584,7 @@ function stop() {
   socket.off('channel:revoked', onChannelRevoked)
   socket.off('channels:changed', onChannelsChanged)
   socket.disconnect()
+  connectionError = null
   historyRequests.clear()
   channels.value = []
   invites.value = []

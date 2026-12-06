@@ -1,0 +1,105 @@
+classDiagram
+    direction LR
+    %% Fyzicky model podla aktualnych migracii. Zdroj: backend/database/migrations
+    %% PK = primarny kluc, FK = cudzi kluc, UQ = unique, nullable = NULL povolene.
+    class users {
+        serial id PK
+        varchar_255 first_name
+        varchar_255 last_name
+        varchar_254 email UQ
+        varchar_255 password
+        varchar_255 nickname UQ
+        varchar_255 avatar _nullable
+        smallint status
+        boolean notifications_direct_only
+        timestamptz created_at
+        timestamptz updated_at _nullable
+    }
+    class channels {
+        serial id PK
+        varchar_255 name UQ
+        integer owner_id FK
+        boolean is_private
+        timestamptz last_message_at _nullable
+        timestamptz created_at
+        timestamptz updated_at _nullable
+    }
+    class auth_access_tokens {
+        serial id PK
+        integer tokenable_id FK
+        varchar_255 type
+        varchar_255 name _nullable
+        varchar_255 hash
+        text abilities
+        timestamptz created_at _nullable
+        timestamptz updated_at _nullable
+        timestamptz last_used_at _nullable
+        timestamptz expires_at _nullable
+    }
+    class messages {
+        serial id PK
+        integer channel_id FK
+        integer user_id FK
+        text text
+        text send_state
+        timestamptz created_at
+        timestamptz updated_at _nullable
+    }
+    class channel_members {
+        serial id PK
+        integer user_id FK
+        integer channel_id FK
+        timestamptz joined_at
+        timestamptz last_seen_at _nullable
+        timestamptz created_at
+        timestamptz updated_at _nullable
+    }
+    class invites {
+        serial id PK
+        integer sender_id FK
+        integer receiver_id FK
+        integer channel_id FK
+        timestamptz created_at
+        timestamptz updated_at _nullable
+        timestamptz received_at _nullable
+    }
+    class channel_kicks {
+        serial id PK
+        integer channel_id FK
+        integer user_id FK
+        integer kicked_by FK
+        timestamptz created_at
+    }
+    class channel_bans {
+        serial id PK
+        integer user_id FK
+        integer channel_id FK
+        integer kicked_by FK_nullable
+        timestamptz kicked_at
+        timestamptz created_at
+        timestamptz updated_at _nullable
+    }
+    class adonis_schema {
+        serial id PK
+        varchar_255 name
+        integer batch
+        timestamptz migration_time _nullable
+    }
+    class adonis_schema_versions {
+        integer version PK
+    }
+    users "1" <-- "0..*" channels : owner_id
+    users "1" <-- "0..*" auth_access_tokens : tokenable_id
+    channels "1" <-- "0..*" messages : channel_id
+    users "1" <-- "0..*" messages : user_id
+    channels "1" <-- "0..*" channel_members : channel_id
+    users "1" <-- "0..*" channel_members : user_id
+    channels "1" <-- "0..*" invites : channel_id
+    users "1" <-- "0..*" invites : receiver_id
+    users "1" <-- "0..*" invites : sender_id
+    channels "1" <-- "0..*" channel_kicks : channel_id
+    users "1" <-- "0..*" channel_kicks : kicked_by
+    users "1" <-- "0..*" channel_kicks : user_id
+    channels "1" <-- "0..*" channel_bans : channel_id
+    users "0..1" <-- "0..*" channel_bans : kicked_by
+    users "1" <-- "0..*" channel_bans : user_id

@@ -6,6 +6,10 @@ live messages and mentions.
 - `frontend/` - Quasar (Vue 3) app, runs on http://localhost:9000
 - `backend/` - AdonisJS API with PostgreSQL and socket.io, runs on http://localhost:3333
 
+## Project documentation
+
+[Dokumentácia projektu](docs/dokumentacia.pdf)
+
 ## What you need
 
 1. Node.js 24 or newer: https://nodejs.org/en/download
@@ -46,6 +50,14 @@ cd frontend
 pnpm --dir src-pwa install --frozen-lockfile
 pnpm dev:pwa
 ```
+
+For testing on a phone on the same local network, open the computer's address,
+for example `http://10.1.1.99:9200`. Keep the backend running on the computer.
+The development server forwards `/api` and `/socket.io` to `http://localhost:3333`;
+the phone does not need to access port 3333. Leave `API_BASE_URL` unset for this
+setup. If the backend uses another local address, set `API_PROXY_TARGET` when
+starting the frontend. HTTP over a LAN address allows testing the chat;
+service worker registration and PWA installation require a secure context (HTTPS).
 
 For the production version, run `pnpm build` in `frontend/`. The installable app
 is generated in `frontend/dist/pwa/`. Serve that directory with a static web
