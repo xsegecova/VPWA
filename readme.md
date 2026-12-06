@@ -37,6 +37,40 @@ pnpm install
 pnpm quasar dev
 ```
 
+## PWA
+
+Install the PWA-specific dependencies once, then start PWA development mode:
+
+```bash
+cd frontend
+pnpm --dir src-pwa install --frozen-lockfile
+pnpm dev:pwa
+```
+
+For the production version, run `pnpm build` in `frontend/`. The installable app
+is generated in `frontend/dist/pwa/`. Serve that directory with a static web
+server; opening `index.html` directly does not register a service worker.
+For example, with the global Quasar CLI installed as described above:
+
+```bash
+quasar serve dist/pwa --port 9000
+```
+
+Open `http://localhost:9000` and use the browser's **Install app** option. On
+iOS, use Safari's **Share → Add to Home Screen**. Production hosting needs HTTPS,
+and the API must also be reachable over HTTPS. Configure the API address through
+`API_BASE_URL` when building and allow the deployed frontend origin in the
+backend's HTTP CORS and socket.io CORS configuration.
+
+The service worker caches the application interface and static assets. Sending
+messages, logging in and loading chat data still require a connection to the
+backend. When hosting, send `Cache-Control: no-cache` for `sw.js` and `index.html`
+so updates can be detected. The app offers a reload when a new version is ready.
+
+PWA setup follows the [Quasar PWA documentation](https://quasar.dev/quasar-cli-vite/developing-pwa/configuring-pwa/).
+Regular SPA development remains available through `pnpm dev`; `pnpm build:spa`
+creates a SPA build if needed.
+
 The first time you open the project in VS Code it offers to install the
 recommended extensions. Say yes and restart VS Code.
 
