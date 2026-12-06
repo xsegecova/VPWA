@@ -33,7 +33,7 @@ export default defineConfig((ctx) => {
     build: {
       define: {
         'import.meta.env.API_BASE_URL': JSON.stringify(
-          process.env.API_BASE_URL || 'http://localhost:3333/api/v1',
+          process.env.API_BASE_URL || (ctx.dev ? '/api/v1' : 'http://localhost:3333/api/v1'),
         ),
       },
       target: {
@@ -79,6 +79,19 @@ export default defineConfig((ctx) => {
     devServer: {
       // vueDevtools: true,
       // https: true,
+      host: '0.0.0.0',
+      // Keep requests on the frontend's origin, including when opened from a phone.
+      proxy: {
+        '/api': {
+          target: process.env.API_PROXY_TARGET || 'http://localhost:3333',
+          changeOrigin: true,
+        },
+        '/socket.io': {
+          target: process.env.API_PROXY_TARGET || 'http://localhost:3333',
+          changeOrigin: true,
+          ws: true,
+        },
+      },
       open: true, // opens browser window automatically
     },
 

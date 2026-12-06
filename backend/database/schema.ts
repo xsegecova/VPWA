@@ -123,21 +123,6 @@ export class InviteSchema extends BaseModel {
   declare updatedAt: DateTime | null
 }
 
-export class MessageMentionSchema extends BaseModel {
-  static $columns = ['createdAt', 'id', 'messageId', 'updatedAt', 'userId'] as const
-  $columns = MessageMentionSchema.$columns
-  @column.dateTime({ autoCreate: true })
-  declare createdAt: DateTime
-  @column({ isPrimary: true })
-  declare id: number
-  @column()
-  declare messageId: number
-  @column.dateTime({ autoCreate: true, autoUpdate: true })
-  declare updatedAt: DateTime | null
-  @column()
-  declare userId: number
-}
-
 export class MessageSchema extends BaseModel {
   static $columns = ['channelId', 'createdAt', 'id', 'sendState', 'text', 'updatedAt', 'userId'] as const
   $columns = MessageSchema.$columns

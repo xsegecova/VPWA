@@ -1,7 +1,7 @@
 import { io } from 'socket.io-client'
 import { API_BASE_URL, TOKEN_KEY } from './api'
 
-export const socket = io(new URL(API_BASE_URL).origin, {
+export const socket = io(new URL(API_BASE_URL, window.location.origin).origin, {
   autoConnect: false,
   auth: (callback) => callback({ token: sessionStorage.getItem(TOKEN_KEY) }),
 })

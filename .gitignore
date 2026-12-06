@@ -11,3 +11,7 @@ node_modules/
 *.log
 .DS_Store
 Thumbs.db
+
+# Assignment and documentation images
+/zadanie.md
+/docs/obrazky/

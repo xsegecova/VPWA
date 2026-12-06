@@ -5,7 +5,13 @@ import RequestException from '#exceptions/request_exception'
 import socketConnections from '#services/socket_connections'
 import { lockChannel, requireAccess, requireId } from '#services/channel_access'
 
-const ALLOWED_ORIGINS = ['http://localhost:9000', 'http://127.0.0.1:9000']
+// Quasar uses port 9000 for SPA development and 9200 for PWA development.
+const ALLOWED_ORIGINS = [
+  'http://localhost:9000',
+  'http://127.0.0.1:9000',
+  'http://localhost:9200',
+  'http://127.0.0.1:9200',
+]
 const HISTORY_PAGE_SIZE = 30
 const MAX_MESSAGE_LENGTH = 4000
 
